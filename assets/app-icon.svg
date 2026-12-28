@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1E293B"/>
+      <stop offset="100%" stop-color="#0F172A"/>
+    </linearGradient>
+    <linearGradient id="rim-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="rgba(255,255,255,0.28)"/>
+      <stop offset="50%" stop-color="rgba(255,255,255,0.08)"/>
+      <stop offset="100%" stop-color="rgba(56,189,248,0.24)"/>
+    </linearGradient>
+    <linearGradient id="orca-grad" x1="0.15" y1="0.9" x2="0.85" y2="0.1">
+      <stop offset="0%" stop-color="#2563EB"/>
+      <stop offset="55%" stop-color="#3B82F6"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+    <linearGradient id="slash-grad" x1="0.2" y1="1" x2="0.8" y2="0">
+      <stop offset="0%" stop-color="#3B82F6"/>
+      <stop offset="100%" stop-color="#67E8F9"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Dark slate squircle container -->
+  <rect x="24" y="24" width="464" height="464" rx="108" fill="url(#bg-grad)"/>
+  <rect x="25.5" y="25.5" width="461" height="461" rx="106.5" fill="none" stroke="url(#rim-grad)" stroke-width="3"/>
+
+  <!-- Geometric stylized Orca dorsal fin + hollow wave arch -->
+  <path
+    fill-rule="evenodd"
+    d="M 102 346 C 128 256, 172 214, 224 194 C 216 168, 200 144, 184 126 C 232 132, 268 152, 290 182 L 222 308 L 274 308 L 254 346 Z M 156 310 L 218 228 L 194 310 Z"
+    fill="url(#orca-grad)"
+  />
+
+  <!-- Forward-slash '/' command glyph -->
+  <path
+    d="M 272 384 L 368 128 L 414 128 L 318 384 Z"
+    fill="url(#slash-grad)"
+  />
+
+  <!-- Lower-right hollow fin accent matching Stitch mark -->
+  <path
+    fill-rule="evenodd"
+    d="M 358 264 C 382 288, 398 316, 404 346 L 326 346 L 342 308 L 362 316 C 358 298, 354 284, 348 272 Z"
+    fill="#38BDF8"
+    opacity="0.95"
+  />
+</svg>

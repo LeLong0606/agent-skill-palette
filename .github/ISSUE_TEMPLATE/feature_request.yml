@@ -1,0 +1,19 @@
+name: Feature Request
+description: Suggest an improvement or new capability for Agent Skill Palette
+title: "[feat]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Motivation
+      description: What workflow friction does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Keep it concise and aligned with a lightweight single-exe tool.
+    validations:
+      required: true

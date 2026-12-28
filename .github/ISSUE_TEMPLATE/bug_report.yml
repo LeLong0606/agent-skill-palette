@@ -1,0 +1,41 @@
+name: Bug Report
+description: Report a UI, hotkey, skill parsing, or localization issue in Agent Skill Palette
+title: "[bug]: "
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: App Version
+      description: Version shown in GitHub Releases or Cargo.toml (e.g., v0.1.0)
+      placeholder: "v0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Windows Version & Display Refresh Rate
+      placeholder: "Windows 11 24H2, 165Hz"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug and expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Run agent-skill-palette.exe --test-popup
+        2. ...
+    validations:
+      required: false
+  - type: textarea
+    id: check_output
+    attributes:
+      label: Output of `--check` (optional)
+      render: text
