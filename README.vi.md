@@ -11,7 +11,24 @@
 
 > Tác giả: **Lê Long** ([@LeLong0606](https://github.com/LeLong0606)) · Giấy phép: **[PolyForm Noncommercial 1.0.0](LICENSE)**
 
-Công cụ Windows portable **1 file `.exe` duy nhất** (giao diện GPU `gpui-kit` chuẩn Windows 11 Fluent Design 2 + System Tray), tự động đọc các skill (`SKILL.md`) đã cài sẵn trên máy cho AI coding agent (**Antigravity**, **Claude Code**, **Codex**, **Cursor** hoặc thư mục tùy chọn), giúp bạn mở lên xem, lọc, chọn cờ `--mode` / `--flag` (nếu skill có định nghĩa) và chèn nhanh vào trình soạn thảo hoặc terminal mà không chỉnh sửa bất kỳ file gốc nào.
+Công cụ Windows portable **1 file `.exe` duy nhất** (giao diện GPU `gpui-kit` Dual-Pane + System Tray, hỗ trợ cả **Linear Obsidian Dark** & **Argus Porcelain Light** qua `Ctrl+T` với bo góc Windows 11 DWM), tự động đọc các skill (`SKILL.md`) đã cài sẵn trên máy cho AI coding agent (**Antigravity**, **Claude Code**, **Codex**, **Cursor** hoặc thư mục tùy chọn), giúp bạn mở lên xem mô tả đầy đủ, chọn cờ `--mode` / `--flag` (nếu skill có định nghĩa) và chèn nhanh vào trình soạn thảo hoặc terminal mà không chỉnh sửa bất kỳ file gốc nào.
+
+---
+
+## Giao diện trực quan (Dark & Light)
+
+<table>
+  <tr>
+    <td align="center">
+      <strong>Linear Obsidian Dark</strong><br/>
+      <img src="assets/ui-preview-dark.svg" alt="Giao diện Dark Agent Skill Palette" width="440" />
+    </td>
+    <td align="center">
+      <strong>Argus Porcelain Light (<code>Ctrl+T</code>)</strong><br/>
+      <img src="assets/ui-preview-light.svg" alt="Giao diện Light Agent Skill Palette" width="440" />
+    </td>
+  </tr>
+</table>
 
 ---
 
@@ -32,15 +49,19 @@ Công cụ Windows portable **1 file `.exe` duy nhất** (giao diện GPU `gpui-
   - Nhóm **`MODE CHÍNH`** hoạt động kiểu **Radio** — chọn cái mới tự bỏ cái cũ.
   - Nhóm **`TÙY CHỌN BỔ TRỢ`** cho phép tick nhiều cờ cùng lúc bằng `Space`.
   - Skill không có flag sẽ chèn thẳng `/ten-skill ` khi bấm `Enter`.
-- **Phím tắt:**
+- **Phím tắt (100% không cần chuột):**
   - Gõ chữ: lọc nhanh theo tên skill, mô tả, hoặc cờ `--flag`.
-  - `↑` / `↓` / `PgUp` / `PgDn`: di chuyển dòng chọn.
-  - `Tab`: chuyển nhanh giữa các nhóm danh mục skill.
-  - `Space`: chọn / bỏ chọn cờ.
-  - `Enter`: mở danh sách cờ hoặc chèn lệnh vào ứng dụng đang focus (giữ nguyên clipboard text cũ).
+  - `↑` / `↓` / `PgUp` / `PgDn` / `Ctrl+Home` / `Ctrl+End`: di chuyển dòng chọn.
+  - `Tab` / `Shift+Tab`: chuyển tiến / lùi giữa các nhóm danh mục skill.
+  - `Space`: chọn / bỏ chọn cờ (ở màn Flags).
+  - `Enter` / `Ctrl+Enter`: mở danh sách cờ / chèn thẳng skill bỏ qua màn flags.
+  - `Backspace` (khi ô tìm trống) / `Alt+←`: quay lại danh sách skill.
+  - `Ctrl+T`: chuyển & lưu giao diện (`Dark` ↔ `Light`).
+  - `Ctrl+/`: chuyển & lưu prefix (`/ Slash` ↔ `$ Codex`).
+  - `Ctrl+L`: chuyển & lưu ngôn ngữ (`VI` ↔ `EN`).
+  - `Ctrl+,`: mở nhanh file `config.json`.
   - `F5`: quét lại danh sách skill ngay lập tức.
-  - `Backspace` (khi ô tìm trống): quay lại danh sách skill.
-  - `Esc`: ẩn popup, không chèn gì.
+  - `Esc`: lần 1 xóa ô tìm kiếm (nếu đang có chữ), lần 2 (hoặc khi ô trống) ẩn popup.
 
 ---
 

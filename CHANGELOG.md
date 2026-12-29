@@ -5,6 +5,15 @@ All notable changes to **Agent Skill Palette** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-29
+
+### Added
+- **Dual-Pane Raycast Pro Layout (920×580):** 400px left skill/flag list paired with a 520px Live Preview pane showing full unwrapped descriptions, command preview, and supported `--mode` / `--flag` chips.
+- **Dual Themes (`Ctrl+T`):** Instant toggle between **Linear Obsidian Dark** and **Argus Porcelain Light**, persisted to `config.json`.
+- **Native Windows 11 DWM Rounded Corners:** Applied `DWMWA_WINDOW_CORNER_PREFERENCE` (`DWMWCP_ROUND`) with matching 8px root radius to eliminate dark swapchain corner artifacts.
+- **Codex (`$`) & Slash (`/`) Prefix Support (`Ctrl+/`):** Switch and persist invocation prefix across sessions, with safe Enter key-up absorption before paste.
+- **Instant Auto-Focus & 100% Keyboard-First Navigation:** `AttachThreadInput` + deferred window activation ensures immediate typing on `Alt+M`, plus `Tab`/`Shift+Tab`, `Ctrl+Enter`, `Ctrl+L`, `Ctrl+,`, `Ctrl+Home/End`, and 2-step `Esc`.
+
 ## [0.1.0] - 2026-12-28
 
 ### Added

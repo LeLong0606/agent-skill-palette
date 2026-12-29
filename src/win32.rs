@@ -12,6 +12,7 @@ use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HMODULE, HWND, LPARAM, LRESULT,
     POINT, RECT, WPARAM,
 };
+use windows_sys::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute};
 use windows_sys::Win32::Graphics::Gdi::HBRUSH;
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, CountClipboardFormats, EmptyClipboard, GetClipboardData,
@@ -24,12 +25,14 @@ use windows_sys::Win32::System::Registry::{
     RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
 use windows_sys::Win32::System::Threading::{
-    OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, CreateMutexW,
+    AttachThreadInput, CreateMutexW, GetCurrentThreadId, OpenProcess,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, MOD_ALT, MOD_CONTROL,
-    MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey, SendInput, UnregisterHotKey, VK_C,
-    VK_CONTROL, VK_HOME, VK_RIGHT, VK_SHIFT, VK_V,
+    GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
+    KEYEVENTF_UNICODE, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey,
+    SendInput, UnregisterHotKey, VK_C, VK_CONTROL, VK_HOME, VK_RETURN, VK_RIGHT, VK_SHIFT,
+    VK_TAB, VK_V,
 };
 use windows_sys::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
@@ -37,11 +40,11 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW,
-    GetCursorPos, GetForegroundWindow, GetMessageW, GetWindowRect, GetWindowThreadProcessId,
-    HICON, IDI_APPLICATION, LoadIconW, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG,
-    PostMessageW, PostQuitMessage, RegisterClassW, SW_SHOW, SetForegroundWindow, TPM_BOTTOMALIGN,
-    TPM_LEFTALIGN, TrackPopupMenu, TranslateMessage, WM_APP, WM_COMMAND, WM_DESTROY, WM_HOTKEY,
-    WM_RBUTTONUP, WNDCLASSW,
+    GetCursorPos, GetForegroundWindow, GetMessageW, GetWindowRect, GetWindowTextW,
+    GetWindowThreadProcessId, HICON, IDI_APPLICATION, LoadIconW, MF_CHECKED, MF_SEPARATOR,
+    MF_STRING, MF_UNCHECKED, MSG, PostMessageW, PostQuitMessage, RegisterClassW, SW_SHOW,
+    SetForegroundWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TrackPopupMenu, TranslateMessage, WM_APP,
+    WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_RBUTTONUP, WNDCLASSW,
 };
 
 const CF_BITMAP: u32 = 2;
@@ -84,11 +87,30 @@ pub fn shutdown_tray() {
     }
 }
 
+/// Ask Windows 11 DWM to clip the active popup window to native 8px rounded corners,
+/// eliminating black triangular swapchain artifacts outside the border.
+pub fn apply_dwm_rounded_corners_to_foreground() {
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.is_null() {
+        return;
+    }
+    let pref: u32 = DWMWCP_ROUND as u32;
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+            &pref as *const u32 as *const _,
+            std::mem::size_of::<u32>() as u32,
+        );
+    }
+}
+
 #[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub enum Win32Event {
     OpenPicker {
         target_hwnd: isize,
+        detected_prefix: Option<char>,
         detected_skill: Option<String>,
         anchor: (i32, i32),
     },
@@ -281,6 +303,31 @@ pub fn get_foreground_window_and_process() -> (isize, String) {
     (hwnd as isize, exe)
 }
 
+fn get_window_title(hwnd: isize) -> String {
+    if hwnd == 0 {
+        return String::new();
+    }
+    let mut buf = [0u16; 512];
+    let len = unsafe { GetWindowTextW(hwnd as HWND, buf.as_mut_ptr(), buf.len() as i32) };
+    if len <= 0 {
+        return String::new();
+    }
+    String::from_utf16_lossy(&buf[..len as usize])
+}
+
+/// Infer `/` or `$` only from explicit agent keywords in the focused window/tab title.
+/// Does not hardcode `Orca.exe => '/'` so Orca's integrated terminal respects saved `invoke_prefix`.
+pub fn infer_prefix_from_window(_exe: &str, title: &str) -> Option<char> {
+    let t = title.to_ascii_lowercase();
+    if t.contains("codex") {
+        Some('$')
+    } else if t.contains("claude") || t.contains("antigravity") {
+        Some('/')
+    } else {
+        None
+    }
+}
+
 pub fn get_window_rect(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
     if hwnd == 0 {
         return None;
@@ -458,15 +505,124 @@ fn send_key_combo(vks: &[u16]) {
     }
 }
 
-/// Extract last `/skill-name` or `$skill-name` from a line of text.
-pub fn extract_skill_mention(line: &str) -> Option<String> {
+fn send_unicode_text(text: &str, char_delay_ms: u64) {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    if units.is_empty() {
+        return;
+    }
+    if char_delay_ms == 0 {
+        let mut seq = Vec::with_capacity(units.len() * 2);
+        for code in units {
+            seq.push(INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: 0,
+                        wScan: code,
+                        dwFlags: KEYEVENTF_UNICODE,
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
+                },
+            });
+            seq.push(INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: 0,
+                        wScan: code,
+                        dwFlags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
+                },
+            });
+        }
+        unsafe {
+            SendInput(
+                seq.len() as u32,
+                seq.as_ptr(),
+                std::mem::size_of::<INPUT>() as i32,
+            );
+        }
+        return;
+    }
+
+    // Pace keystrokes above Codex TUI's `paste_burst` threshold so `$` opens SkillPopup.
+    let total = units.len();
+    for (idx, code) in units.into_iter().enumerate() {
+        let pair = [
+            INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: 0,
+                        wScan: code,
+                        dwFlags: KEYEVENTF_UNICODE,
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
+                },
+            },
+            INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: 0,
+                        wScan: code,
+                        dwFlags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
+                },
+            },
+        ];
+        unsafe {
+            SendInput(
+                pair.len() as u32,
+                pair.as_ptr(),
+                std::mem::size_of::<INPUT>() as i32,
+            );
+        }
+        if idx + 1 < total {
+            std::thread::sleep(Duration::from_millis(char_delay_ms));
+        }
+    }
+}
+
+/// Split a Codex command (`$skill-name [flags...]`) into `("$skill-name", "flags...")`.
+/// Returns `None` for `/slash` commands or flags-only strings so they use normal 1-shot paste.
+pub fn split_codex_command(text: &str) -> Option<(&str, &str)> {
+    let bytes = text.as_bytes();
+    if bytes.len() < 3 || bytes[0] != b'$' || !bytes[1].is_ascii_lowercase() {
+        return None;
+    }
+    let mut end = 1usize;
+    while end < bytes.len()
+        && (bytes[end].is_ascii_lowercase()
+            || bytes[end].is_ascii_digit()
+            || bytes[end] == b'-'
+            || bytes[end] == b'_')
+    {
+        end += 1;
+    }
+    if end < 3 {
+        return None;
+    }
+    let rest = text[end..].trim_start();
+    Some((&text[..end], rest))
+}
+
+/// Extract last `/skill-name` or `$skill-name` from a line of text along with its prefix.
+pub fn extract_skill_mention_with_prefix(line: &str) -> Option<(char, String)> {
     let bytes = line.as_bytes();
-    let mut last: Option<String> = None;
+    let mut last: Option<(char, String)> = None;
     let mut i = 0usize;
     while i + 2 < bytes.len() {
         if bytes[i] == b'/' || bytes[i] == b'$' {
             let prev_ok = i == 0 || bytes[i - 1].is_ascii_whitespace();
             if prev_ok {
+                let prefix = bytes[i] as char;
                 let start = i + 1;
                 let mut end = start;
                 while end < bytes.len()
@@ -479,7 +635,7 @@ pub fn extract_skill_mention(line: &str) -> Option<String> {
                 }
                 let token = &line[start..end];
                 if token.len() >= 2 && token.as_bytes()[0].is_ascii_lowercase() {
-                    last = Some(token.to_string());
+                    last = Some((prefix, token.to_string()));
                 }
                 i = end;
                 continue;
@@ -490,7 +646,13 @@ pub fn extract_skill_mention(line: &str) -> Option<String> {
     last
 }
 
-pub fn peek_current_line_skill() -> Option<String> {
+/// Extract last `/skill-name` or `$skill-name` from a line of text.
+#[allow(dead_code)]
+pub fn extract_skill_mention(line: &str) -> Option<String> {
+    extract_skill_mention_with_prefix(line).map(|(_, name)| name)
+}
+
+pub fn peek_current_line_skill() -> Option<(char, String)> {
     if !is_clipboard_empty_or_text() {
         return None;
     }
@@ -515,19 +677,52 @@ pub fn peek_current_line_skill() -> Option<String> {
     if copied.is_empty() || copied == sentinel {
         return None;
     }
-    extract_skill_mention(&copied)
+    extract_skill_mention_with_prefix(&copied)
 }
 
-pub fn paste_text_to_window(hwnd: isize, text: &str, delay_ms: u64) {
+pub fn wait_for_enter_release() {
+    let deadline = std::time::Instant::now() + Duration::from_millis(400);
+    while std::time::Instant::now() < deadline {
+        let down = unsafe { GetAsyncKeyState(VK_RETURN as i32) as u16 } & 0x8000 != 0;
+        if !down {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    std::thread::sleep(Duration::from_millis(25));
+}
+
+/// Temporarily attach the current UI thread to the foreground window's thread
+/// so `window.activate_window()` can reliably claim keyboard focus on Windows.
+pub fn with_foreground_thread_attached(f: impl FnOnce()) {
+    let fg = unsafe { GetForegroundWindow() };
+    let mut fg_tid = 0u32;
+    if !fg.is_null() {
+        unsafe {
+            GetWindowThreadProcessId(fg, &mut fg_tid);
+        }
+    }
+    let cur_tid = unsafe { GetCurrentThreadId() };
+    let attached = fg_tid != 0 && fg_tid != cur_tid && unsafe { AttachThreadInput(fg_tid, cur_tid, 1) } != 0;
+    f();
+    if attached {
+        unsafe {
+            AttachThreadInput(fg_tid, cur_tid, 0);
+        }
+    }
+}
+
+pub fn paste_text_to_window(
+    hwnd: isize,
+    text: &str,
+    delay_ms: u64,
+    codex_auto_tab: bool,
+    codex_char_delay_ms: u64,
+    codex_tab_delay_ms: u64,
+) {
     if text.is_empty() {
         return;
     }
-    let can_restore = is_clipboard_empty_or_text();
-    let saved = if can_restore {
-        get_clipboard_text()
-    } else {
-        None
-    };
 
     if hwnd != 0 {
         unsafe {
@@ -535,6 +730,30 @@ pub fn paste_text_to_window(hwnd: isize, text: &str, delay_ms: u64) {
         }
     }
     std::thread::sleep(Duration::from_millis(delay_ms.max(10)));
+
+    if codex_auto_tab && let Some((skill_token, rest_flags)) = split_codex_command(text) {
+        // Optional 2-phase Codex auto-Tab mode (disabled by default to avoid Tab-submit conflicts).
+        send_unicode_text(skill_token, codex_char_delay_ms);
+        std::thread::sleep(Duration::from_millis(codex_tab_delay_ms.max(20)));
+        send_key_combo(&[VK_TAB]);
+        if rest_flags.is_empty() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(40));
+        paste_via_clipboard(rest_flags);
+        return;
+    }
+
+    paste_via_clipboard(text);
+}
+
+fn paste_via_clipboard(text: &str) {
+    let can_restore = is_clipboard_empty_or_text();
+    let saved = if can_restore {
+        get_clipboard_text()
+    } else {
+        None
+    };
 
     set_clipboard_text(text);
     std::thread::sleep(Duration::from_millis(20));
@@ -580,14 +799,20 @@ unsafe extern "system" fn wnd_proc(
                     .iter()
                     .any(|p| p.eq_ignore_ascii_case(&exe));
                 if matches {
-                    let detected_skill = if state.auto_peek {
-                        peek_current_line_skill()
+                    let (peek_prefix, detected_skill) = if state.auto_peek {
+                        match peek_current_line_skill() {
+                            Some((p, s)) => (Some(p), Some(s)),
+                            None => (None, None),
+                        }
                     } else {
-                        None
+                        (None, None)
                     };
+                    let detected_prefix = peek_prefix
+                        .or_else(|| infer_prefix_from_window(&exe, &get_window_title(fg_hwnd)));
                     let anchor = compute_anchor(fg_hwnd);
                     let _ = state.tx.send_blocking(Win32Event::OpenPicker {
                         target_hwnd: fg_hwnd,
+                        detected_prefix,
                         detected_skill,
                         anchor,
                     });
@@ -785,18 +1010,18 @@ mod tests {
     #[test]
     fn extract_skill_mention_supports_slash_and_dollar() {
         assert_eq!(
-            extract_skill_mention("/plan "),
-            Some("plan".to_string())
+            extract_skill_mention_with_prefix("/plan "),
+            Some(('/', "plan".to_string()))
         );
         assert_eq!(
-            extract_skill_mention("run $code-review --fast"),
-            Some("code-review".to_string())
+            extract_skill_mention_with_prefix("run $code-review --fast"),
+            Some(('$', "code-review".to_string()))
         );
         assert_eq!(
             extract_skill_mention("/commit "),
             Some("commit".to_string())
         );
-        assert_eq!(extract_skill_mention("plain text"), None);
+        assert_eq!(extract_skill_mention_with_prefix("plain text"), None);
     }
 
     #[test]
@@ -814,5 +1039,36 @@ mod tests {
         assert!(APP_TRAY_TOOLTIP.contains("Lê Long"));
         let wide_len = to_wide(APP_TRAY_TOOLTIP).len();
         assert!(wide_len <= 128, "szTip UTF-16 length {wide_len} exceeds 128");
+    }
+
+    #[test]
+    fn split_codex_command_separates_skill_and_flags() {
+        assert_eq!(
+            split_codex_command("$plan --hard --tdd "),
+            Some(("$plan", "--hard --tdd "))
+        );
+        assert_eq!(split_codex_command("$commit "), Some(("$commit", "")));
+        assert_eq!(split_codex_command("/plan --hard "), None);
+        assert_eq!(split_codex_command("--hard --tdd "), None);
+    }
+
+    #[test]
+    fn infer_prefix_from_window_detects_codex_and_slash_agents() {
+        assert_eq!(
+            infer_prefix_from_window("WindowsTerminal.exe", "codex — D:\\repo"),
+            Some('$')
+        );
+        assert_eq!(
+            infer_prefix_from_window("Orca.exe", "Orca IDE"),
+            None
+        );
+        assert_eq!(
+            infer_prefix_from_window("WindowsTerminal.exe", "Claude Code"),
+            Some('/')
+        );
+        assert_eq!(
+            infer_prefix_from_window("WindowsTerminal.exe", "PowerShell"),
+            None
+        );
     }
 }

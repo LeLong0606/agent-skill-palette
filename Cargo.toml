@@ -1,6 +1,6 @@
 [package]
 name = "agent-skill-palette"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 authors = ["Lê Long"]
 description = "Portable Windows Fluent-2 command palette to browse, filter, and launch installed AI agent skills and --mode flags"
@@ -17,6 +17,7 @@ serde_json = "1"
 smol = "2"
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_System_DataExchange",

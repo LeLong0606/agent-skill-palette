@@ -9,6 +9,7 @@ use std::rc::Rc;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::scroll::Scrollbar;
+use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -40,6 +41,8 @@ pub struct PaletteView {
     config_path: PathBuf,
     vi_map: ViLocaleMap,
     use_vi: bool,
+    is_light: bool,
+    invoke_prefix: char,
     category_filter: CategoryFilter,
     current_skill: Option<SkillEntry>,
     include_skill_prefix: bool,
@@ -131,6 +134,7 @@ fn toggle_flag_in_set(
 }
 
 fn format_flag_insert_string(
+    prefix: char,
     skill_name: &str,
     all_flags: &[FlagOption],
     filtered_flags: &[FlagOption],
@@ -150,13 +154,13 @@ fn format_flag_insert_string(
                 out.push(' ');
             }
             return if include_skill_prefix {
-                format!("/{skill_name} {out}")
+                format!("{prefix}{skill_name} {out}")
             } else {
                 out
             };
         }
         return if include_skill_prefix {
-            format!("/{skill_name} ")
+            format!("{prefix}{skill_name} ")
         } else {
             String::new()
         };
@@ -172,19 +176,22 @@ fn format_flag_insert_string(
     }
 
     if include_skill_prefix {
-        format!("/{skill_name} {flags_str}")
+        format!("{prefix}{skill_name} {flags_str}")
     } else {
         flags_str
     }
 }
 
 impl PaletteView {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         initial_skill: Option<String>,
+        invoke_prefix: char,
         index: &mut SkillIndex,
         config_path: PathBuf,
         vi_map: ViLocaleMap,
         use_vi: bool,
+        is_light: bool,
         on_done: impl Fn(Option<String>, &mut Window, &mut App) + 'static,
         on_reload: impl Fn() -> (Vec<SkillEntry>, Vec<String>, Vec<PathBuf>) + 'static,
         on_open_config: impl Fn(&PathBuf) + 'static,
@@ -234,6 +241,8 @@ impl PaletteView {
             config_path,
             vi_map,
             use_vi,
+            is_light,
+            invoke_prefix: if invoke_prefix == '$' { '$' } else { '/' },
             category_filter: CategoryFilter::All,
             current_skill,
             include_skill_prefix,
@@ -246,6 +255,25 @@ impl PaletteView {
             on_quit_app: Rc::new(on_quit_app),
             _subscriptions,
         }
+    }
+
+    pub fn focus_input(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.input_state.update(cx, |st, cx| st.focus(window, cx));
+    }
+
+    fn toggle_theme(&mut self, cx: &mut Context<Self>) {
+        self.is_light = !self.is_light;
+        Theme::change(
+            if self.is_light {
+                ThemeMode::Light
+            } else {
+                ThemeMode::Dark
+            },
+            None,
+            cx,
+        );
+        crate::config::save_theme(&self.config_path, self.is_light);
+        cx.notify();
     }
 
     fn query(&self, cx: &App) -> String {
@@ -358,7 +386,7 @@ impl PaletteView {
     fn enter_skill(&mut self, sk: SkillEntry, window: &mut Window, cx: &mut Context<Self>) {
         if sk.flags.is_empty() {
             let cb = self.on_done.clone();
-            cb(Some(format!("/{} ", sk.name)), window, cx);
+            cb(Some(format!("{}{} ", self.invoke_prefix, sk.name)), window, cx);
             return;
         }
         self.current_skill = Some(sk);
@@ -385,7 +413,7 @@ impl PaletteView {
         if self.mode == PaletteMode::Skills {
             let list = self.filtered_skill_indices(cx);
             if let Some(&skill_idx) = list.get(self.cursor_idx) {
-                return format!("/{} ", self.skills[skill_idx].name);
+                return format!("{}{} ", self.invoke_prefix, self.skills[skill_idx].name);
             }
             return String::new();
         }
@@ -396,6 +424,7 @@ impl PaletteView {
 
         let filtered = self.filtered_flags(cx);
         format_flag_insert_string(
+            self.invoke_prefix,
             &skill.name,
             &skill.flags,
             &filtered,
@@ -442,7 +471,20 @@ impl PaletteView {
         cx.notify();
     }
 
-    fn cycle_category(&mut self, cx: &mut Context<Self>) {
+    fn jump_cursor(&mut self, to_end: bool, cx: &mut Context<Self>) {
+        let total = match self.mode {
+            PaletteMode::Flags => self.filtered_flags(cx).len(),
+            PaletteMode::Skills => self.filtered_skill_indices(cx).len(),
+        };
+        if total == 0 {
+            return;
+        }
+        self.cursor_idx = if to_end { total - 1 } else { 0 };
+        self.scroll_cursor_into_view(cx);
+        cx.notify();
+    }
+
+    fn cycle_category(&mut self, delta: isize, cx: &mut Context<Self>) {
         if self.mode != PaletteMode::Skills {
             return;
         }
@@ -454,7 +496,7 @@ impl PaletteView {
             .iter()
             .position(|(f, _, _)| *f == self.category_filter)
             .unwrap_or(0);
-        let next = (cur + 1) % tabs.len();
+        let next = (cur as isize + delta).rem_euclid(tabs.len() as isize) as usize;
         self.category_filter = tabs[next].0.clone();
         self.cursor_idx = 0;
         self.reset_active_scroll();
@@ -468,11 +510,29 @@ impl PaletteView {
         cx: &mut Context<Self>,
     ) {
         let key = event.keystroke.key.as_str();
+        let mods = event.keystroke.modifiers;
         match key {
             "escape" => {
                 cx.stop_propagation();
-                let cb = self.on_done.clone();
-                cb(None, window, cx);
+                if !self.query(cx).is_empty() {
+                    self.cursor_idx = 0;
+                    self.reset_active_scroll();
+                    self.input_state
+                        .update(cx, |st, cx| st.set_value("", window, cx));
+                    cx.notify();
+                } else {
+                    let cb = self.on_done.clone();
+                    cb(None, window, cx);
+                }
+            }
+            "enter" if mods.control && self.mode == PaletteMode::Skills => {
+                cx.stop_propagation();
+                let list = self.filtered_skill_indices(cx);
+                if let Some(&skill_idx) = list.get(self.cursor_idx) {
+                    let cmd = format!("{}{} ", self.invoke_prefix, self.skills[skill_idx].name);
+                    let cb = self.on_done.clone();
+                    cb(Some(cmd), window, cx);
+                }
             }
             "enter" => {
                 cx.stop_propagation();
@@ -494,11 +554,19 @@ impl PaletteView {
                 cx.stop_propagation();
                 self.move_cursor(6, cx);
             }
+            "home" if mods.control => {
+                cx.stop_propagation();
+                self.jump_cursor(false, cx);
+            }
+            "end" if mods.control => {
+                cx.stop_propagation();
+                self.jump_cursor(true, cx);
+            }
             "tab" if self.mode == PaletteMode::Skills => {
                 cx.stop_propagation();
-                self.cycle_category(cx);
+                self.cycle_category(if mods.shift { -1 } else { 1 }, cx);
             }
-            "left" if self.mode == PaletteMode::Flags && event.keystroke.modifiers.alt => {
+            "left" if self.mode == PaletteMode::Flags && mods.alt => {
                 cx.stop_propagation();
                 self.go_back_to_skills(window, cx);
             }
@@ -515,6 +583,26 @@ impl PaletteView {
                     cx.stop_propagation();
                     self.go_back_to_skills(window, cx);
                 }
+            }
+            "/" if mods.control => {
+                cx.stop_propagation();
+                self.invoke_prefix = if self.invoke_prefix == '/' { '$' } else { '/' };
+                crate::config::save_invoke_prefix(&self.config_path, self.invoke_prefix);
+                cx.notify();
+            }
+            "l" if mods.control => {
+                cx.stop_propagation();
+                self.use_vi = !self.use_vi;
+                crate::config::save_language(&self.config_path, self.use_vi);
+                cx.notify();
+            }
+            "t" if mods.control => {
+                cx.stop_propagation();
+                self.toggle_theme(cx);
+            }
+            "," if mods.control => {
+                cx.stop_propagation();
+                (self.on_open_config)(&self.config_path);
             }
             "f5" => {
                 cx.stop_propagation();
@@ -536,7 +624,7 @@ impl PaletteView {
 
 impl Render for PaletteView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = FluentPalette::dark();
+        let palette = FluentPalette::for_mode(self.is_light);
         let status_text = if self.detected_agents.is_empty() {
             format!("{} skills", self.skills.len())
         } else {
@@ -656,7 +744,7 @@ impl Render for PaletteView {
                         .py_1p5()
                         .rounded_md()
                         .bg(palette.accent_solid())
-                        .text_color(palette.text_primary())
+                        .text_color(palette.on_accent())
                         .text_xs()
                         .font_weight(FontWeight::MEDIUM)
                         .cursor_pointer()
@@ -767,7 +855,7 @@ impl Render for PaletteView {
                             this.child(
                                 Icon::new(IconName::Check)
                                     .xsmall()
-                                    .text_color(palette.text_primary()),
+                                    .text_color(palette.on_accent()),
                             )
                         })
                         .into_any_element()
@@ -865,14 +953,168 @@ impl Render for PaletteView {
                 );
             }
 
-            div()
-                .relative()
+            let active_flag = flags.get(active_idx).cloned();
+            let flag_preview_panel: AnyElement = if let Some(opt) = active_flag {
+                let is_group = opt.group_id.is_some();
+                let desc = self.vi_map.flag_description(
+                    &skill_name,
+                    &opt.flag,
+                    &opt.description,
+                    self.use_vi,
+                );
+                let kind_label = if is_group {
+                    "Mode chính · Chọn 1"
+                } else {
+                    "Tùy chọn bổ trợ · Space chọn nhiều"
+                };
+                let cmd_preview = format_flag_insert_string(
+                    self.invoke_prefix,
+                    &skill_name,
+                    self.current_skill
+                        .as_ref()
+                        .map(|s| s.flags.as_slice())
+                        .unwrap_or(&[]),
+                    &flags,
+                    &self.selected_flags,
+                    active_idx,
+                    self.include_skill_prefix,
+                );
+
+                v_flex()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .h_full()
+                    .overflow_hidden()
+                    .bg(palette.preview_surface())
+                    .p_4()
+                    .gap_3()
+                    .justify_between()
+                    .child(
+                        v_flex()
+                            .min_w(px(0.))
+                            .w_full()
+                            .gap_3()
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_base()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(palette.text_primary())
+                                            .truncate()
+                                            .child(opt.flag.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .px_2()
+                                            .py_0p5()
+                                            .rounded_sm()
+                                            .bg(if is_group {
+                                                palette.accent_muted()
+                                            } else {
+                                                palette.pill_bg()
+                                            })
+                                            .text_xs()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(if is_group {
+                                                palette.accent()
+                                            } else {
+                                                palette.text_secondary()
+                                            })
+                                            .child(if is_group { "mode" } else { "flag" }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(palette.text_muted())
+                                    .child(kind_label),
+                            )
+                            .child(
+                                div()
+                                    .min_w(px(0.))
+                                    .w_full()
+                                    .text_xs()
+                                    .text_color(palette.text_secondary())
+                                    .child(if desc.is_empty() {
+                                        "Không có mô tả chi tiết cho cờ này.".to_string()
+                                    } else {
+                                        desc
+                                    }),
+                            )
+                            .child(
+                                v_flex()
+                                    .p_2p5()
+                                    .rounded_lg()
+                                    .bg(palette.card_surface())
+                                    .border_1()
+                                    .border_color(palette.border_hairline())
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(palette.text_muted())
+                                            .child("Lệnh đầy đủ sẽ chèn"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(palette.accent())
+                                            .child(if cmd_preview.is_empty() {
+                                                "(trống)".to_string()
+                                            } else {
+                                                cmd_preview
+                                            }),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(palette.text_muted())
+                            .child("Space chọn/bỏ · Enter xác nhận chèn · Esc quay lại"),
+                    )
+                    .into_any_element()
+            } else {
+                v_flex()
+                    .flex_1()
+                    .h_full()
+                    .bg(palette.preview_surface())
+                    .items_center()
+                    .justify_center()
+                    .p_4()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(palette.text_muted())
+                            .child("Chọn một cờ để xem chi tiết."),
+                    )
+                    .into_any_element()
+            };
+
+            h_flex()
                 .flex_1()
-                .bg(palette.card_surface())
-                .min_h(px(260.))
+                .min_h(px(320.))
                 .w_full()
-                .child(list_col)
-                .child(Scrollbar::vertical(&self.scroll_handle))
+                .child(
+                    div()
+                        .relative()
+                        .w(px(400.))
+                        .flex_shrink_0()
+                        .h_full()
+                        .bg(palette.card_surface())
+                        .border_r_1()
+                        .border_color(palette.border_hairline())
+                        .child(list_col)
+                        .child(Scrollbar::vertical(&self.scroll_handle)),
+                )
+                .child(flag_preview_panel)
                 .into_any_element()
         } else {
             let indices = Rc::new(self.filtered_skill_indices(cx));
@@ -896,7 +1138,7 @@ impl Render for PaletteView {
                     "palette-skills-list",
                     total,
                     cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
-                        let palette = FluentPalette::dark();
+                        let palette = FluentPalette::for_mode(this.is_light);
                         range
                             .map(|idx| {
                                 let sk = &this.skills[indices_for_list[idx]];
@@ -912,19 +1154,11 @@ impl Render for PaletteView {
                                     sk.category.clone()
                                 };
                                 let (cat_icon, cat_tint) = category_visual(&sk.category);
-                                let right_summary = if sk.flags.is_empty() {
-                                    this.vi_map.skill_description(
-                                        &sk.name,
-                                        &sk.description,
-                                        this.use_vi,
-                                    )
+                                let has_flags = !sk.flags.is_empty();
+                                let right_pill = if has_flags {
+                                    format!("{} modes", sk.flags.len())
                                 } else {
-                                    sk.flags
-                                        .iter()
-                                        .take(5)
-                                        .map(|f| f.flag.as_str())
-                                        .collect::<Vec<_>>()
-                                        .join(" ")
+                                    cat_label
                                 };
                                 let sk_clone = sk.clone();
 
@@ -968,21 +1202,13 @@ impl Render for PaletteView {
                                             )
                                             .child(
                                                 div()
-                                                    .w(px(180.))
-                                                    .flex_shrink_0()
+                                                    .flex_1()
+                                                    .min_w(px(0.))
                                                     .truncate()
                                                     .text_sm()
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(palette.text_primary())
-                                                    .child(format!("/{}", sk.name)),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .text_xs()
-                                                    .text_color(palette.text_muted())
-                                                    .truncate()
-                                                    .child(right_summary),
+                                                    .child(format!("{}{}", this.invoke_prefix, sk.name)),
                                             )
                                             .child(
                                                 div()
@@ -990,10 +1216,19 @@ impl Render for PaletteView {
                                                     .px_2()
                                                     .py_0p5()
                                                     .rounded_sm()
-                                                    .bg(palette.pill_bg())
+                                                    .bg(if has_flags {
+                                                        palette.accent_muted()
+                                                    } else {
+                                                        palette.pill_bg()
+                                                    })
                                                     .text_xs()
-                                                    .text_color(palette.text_secondary())
-                                                    .child(cat_label),
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(if has_flags {
+                                                        palette.accent()
+                                                    } else {
+                                                        palette.text_secondary()
+                                                    })
+                                                    .child(right_pill),
                                             )
                                             .child(
                                                 div()
@@ -1002,7 +1237,7 @@ impl Render for PaletteView {
                                                     .flex()
                                                     .items_center()
                                                     .justify_center()
-                                                    .when(!sk.flags.is_empty(), |this| {
+                                                    .when(has_flags, |this| {
                                                         this.child(
                                                             Icon::new(IconName::ChevronRight)
                                                                 .xsmall()
@@ -1022,14 +1257,209 @@ impl Render for PaletteView {
                 .into_any_element()
             };
 
-            div()
-                .relative()
+            let active_skill = indices.get(active_idx).and_then(|&i| self.skills.get(i));
+            let preview_pane: AnyElement = if let Some(sk) = active_skill {
+                let (cat_icon, cat_tint) = category_visual(&sk.category);
+                let cat_label = if self.use_vi {
+                    self.vi_map.translate_category(&sk.category)
+                } else {
+                    sk.category.clone()
+                };
+                let full_desc =
+                    self.vi_map
+                        .skill_description(&sk.name, &sk.description, self.use_vi);
+                let cmd_text = format!("{}{}", self.invoke_prefix, sk.name);
+
+                let mut top_section = v_flex()
+                    .min_w(px(0.))
+                    .w_full()
+                    .gap_3()
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap_2p5()
+                                    .min_w(px(0.))
+                                    .flex_1()
+                                    .child(
+                                        div()
+                                            .w(px(28.))
+                                            .h(px(28.))
+                                            .rounded_lg()
+                                            .bg(palette.accent_muted())
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .flex_shrink_0()
+                                            .child(
+                                                Icon::new(cat_icon)
+                                                    .small()
+                                                    .text_color(rgba(cat_tint)),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_base()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(palette.text_primary())
+                                            .truncate()
+                                            .child(cmd_text.clone()),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_sm()
+                                    .bg(palette.pill_bg())
+                                    .text_xs()
+                                    .text_color(palette.text_secondary())
+                                    .child(cat_label),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .min_w(px(0.))
+                            .w_full()
+                            .text_xs()
+                            .text_color(palette.text_secondary())
+                            .child(if full_desc.is_empty() {
+                                "Không có mô tả chi tiết cho skill này.".to_string()
+                            } else {
+                                full_desc
+                            }),
+                    )
+                    .child(
+                        v_flex()
+                            .min_w(px(0.))
+                            .w_full()
+                            .p_2p5()
+                            .rounded_lg()
+                            .bg(palette.card_surface())
+                            .border_1()
+                            .border_color(palette.border_hairline())
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(palette.text_muted())
+                                    .child("Lệnh sẽ chèn"),
+                            )
+                            .child(
+                                div()
+                                    .min_w(px(0.))
+                                    .w_full()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(palette.accent())
+                                    .child(cmd_text),
+                            ),
+                    );
+
+                if !sk.flags.is_empty() {
+                    let mut chips = h_flex().flex_wrap().gap_1p5();
+                    for flag in sk.flags.iter().take(10) {
+                        chips = chips.child(
+                            div()
+                                .px_2()
+                                .py_0p5()
+                                .rounded_sm()
+                                .bg(palette.pill_bg())
+                                .border_1()
+                                .border_color(palette.border_hairline())
+                                .text_xs()
+                                .text_color(palette.text_secondary())
+                                .child(flag.flag.clone()),
+                        );
+                    }
+                    if sk.flags.len() > 10 {
+                        chips = chips.child(
+                            div()
+                                .px_2()
+                                .py_0p5()
+                                .rounded_sm()
+                                .bg(palette.accent_muted())
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(palette.accent())
+                                .child(format!("+{}", sk.flags.len() - 10)),
+                        );
+                    }
+                    top_section = top_section.child(
+                        v_flex()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(palette.text_muted())
+                                    .child(format!("Tùy chọn hỗ trợ ({})", sk.flags.len())),
+                            )
+                            .child(chips),
+                    );
+                }
+
+                v_flex()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .h_full()
+                    .overflow_hidden()
+                    .bg(palette.preview_surface())
+                    .p_4()
+                    .gap_3()
+                    .justify_between()
+                    .child(top_section)
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(palette.text_muted())
+                            .child(if sk.flags.is_empty() {
+                                "Enter hoặc Ctrl+Enter để chèn ngay"
+                            } else {
+                                "Enter để chọn mode · Ctrl+Enter chèn nhanh"
+                            }),
+                    )
+                    .into_any_element()
+            } else {
+                v_flex()
+                    .flex_1()
+                    .h_full()
+                    .bg(palette.preview_surface())
+                    .items_center()
+                    .justify_center()
+                    .p_4()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(palette.text_muted())
+                            .child("Chọn một skill để xem chi tiết."),
+                    )
+                    .into_any_element()
+            };
+
+            h_flex()
                 .flex_1()
-                .bg(palette.card_surface())
-                .min_h(px(260.))
+                .min_h(px(320.))
                 .w_full()
-                .child(main_list)
-                .child(Scrollbar::vertical(&self.skills_scroll_handle))
+                .child(
+                    div()
+                        .relative()
+                        .w(px(400.))
+                        .flex_shrink_0()
+                        .h_full()
+                        .bg(palette.card_surface())
+                        .border_r_1()
+                        .border_color(palette.border_hairline())
+                        .child(main_list)
+                        .child(Scrollbar::vertical(&self.skills_scroll_handle)),
+                )
+                .child(preview_pane)
                 .into_any_element()
         };
 
@@ -1040,9 +1470,11 @@ impl Render for PaletteView {
             .bg(palette.backdrop_surface())
             .border_1()
             .border_color(palette.outer_border())
-            .rounded_xl()
+            .rounded_lg()
             .overflow_hidden()
             .capture_key_down(cx.listener(Self::on_key_down))
+            // Top 1px glass specular rim
+            .child(div().h(px(1.)).w_full().bg(palette.top_specular()))
             // Unified Spotlight/Raycast Search Header
             .child(
                 h_flex()
@@ -1093,7 +1525,7 @@ impl Render for PaletteView {
                             let name = self
                                 .current_skill
                                 .as_ref()
-                                .map(|s| format!("/{}", s.name))
+                                .map(|s| format!("{}{}", self.invoke_prefix, s.name))
                                 .unwrap_or_default();
                             this.child(
                                 div()
@@ -1118,6 +1550,37 @@ impl Render for PaletteView {
                     )
                     .child(
                         div()
+                            .id("prefix-toggle-btn")
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .bg(palette.pill_bg())
+                            .hover(|s| s.bg(palette.row_hover()))
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(if self.invoke_prefix == '$' {
+                                palette.accent()
+                            } else {
+                                palette.text_secondary()
+                            })
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.invoke_prefix =
+                                    if this.invoke_prefix == '/' { '$' } else { '/' };
+                                crate::config::save_invoke_prefix(
+                                    &this.config_path,
+                                    this.invoke_prefix,
+                                );
+                                cx.notify();
+                            }))
+                            .child(if self.invoke_prefix == '$' {
+                                "$ Codex"
+                            } else {
+                                "/ Slash"
+                            }),
+                    )
+                    .child(
+                        div()
                             .id("lang-toggle-btn")
                             .px_2()
                             .py_1()
@@ -1130,9 +1593,27 @@ impl Render for PaletteView {
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.use_vi = !this.use_vi;
+                                crate::config::save_language(&this.config_path, this.use_vi);
                                 cx.notify();
                             }))
                             .child(if self.use_vi { "VI" } else { "EN" }),
+                    )
+                    .child(
+                        div()
+                            .id("theme-toggle-btn")
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .bg(palette.pill_bg())
+                            .hover(|s| s.bg(palette.row_hover()))
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(palette.text_secondary())
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_theme(cx);
+                            }))
+                            .child(if self.is_light { "Light" } else { "Dark" }),
                     ),
             )
             // Category filter tabs (in Skill Picker mode)
@@ -1186,7 +1667,9 @@ impl Render for PaletteView {
                             .items_center()
                             .child(Kbd::label("↑↓"))
                             .child(Kbd::label("Tab"))
-                            .child(Kbd::label("Space"))
+                            .child(Kbd::label("Ctrl+T"))
+                            .child(Kbd::label("Ctrl+/"))
+                            .child(Kbd::label("Ctrl+L"))
                             .child(Kbd::label("↵"))
                             .child(Kbd::label("Esc")),
                     ),
@@ -1304,7 +1787,11 @@ mod tests {
         assert!(selected.contains("--hard"));
         assert!(selected.contains("--tdd"));
 
-        let out = format_flag_insert_string("ak-plan", &flags, &flags, &selected, 0, true);
+        let out = format_flag_insert_string('/', "ak-plan", &flags, &flags, &selected, 0, true);
         assert_eq!(out, "/ak-plan --hard --tdd ");
+
+        let out_codex =
+            format_flag_insert_string('$', "ak-plan", &flags, &flags, &selected, 0, true);
+        assert_eq!(out_codex, "$ak-plan --hard --tdd ");
     }
 }

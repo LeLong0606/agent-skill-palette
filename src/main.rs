@@ -21,17 +21,30 @@ use crate::palette_view::PaletteView;
 use crate::skill_index::{SkillIndex, discover_skill_sources};
 use crate::win32::{SingleInstanceMutex, Win32Event, paste_text_to_window, start_win32_thread};
 
+#[allow(clippy::too_many_arguments)]
 fn open_palette_window(
     initial_skill: Option<String>,
+    invoke_prefix: char,
     index: Rc<RefCell<SkillIndex>>,
     config_path: std::path::PathBuf,
     vi_map: ViLocaleMap,
     use_vi: bool,
+    is_light_theme: bool,
     on_done: impl Fn(Option<String>, &mut Window, &mut App) + 'static,
     cx: &mut App,
 ) {
+    Theme::change(
+        if is_light_theme {
+            ThemeMode::Light
+        } else {
+            ThemeMode::Dark
+        },
+        None,
+        cx,
+    );
+
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::centered(None, size(px(780.), px(540.)), cx)),
+        window_bounds: Some(WindowBounds::centered(None, size(px(920.), px(580.)), cx)),
         titlebar: None,
         kind: WindowKind::PopUp,
         is_movable: true,
@@ -49,13 +62,15 @@ fn open_palette_window(
 
     gpui_kit::open_window(options, cx, move |window, cx| {
         let mut idx_borrow = index.borrow_mut();
-        cx.new(|cx| {
+        let view = cx.new(|cx| {
             PaletteView::new(
                 initial_skill,
+                invoke_prefix,
                 &mut idx_borrow,
                 config_path.clone(),
                 vi_map.clone(),
                 use_vi,
+                is_light_theme,
                 on_done,
                 move || {
                     let new_cfg = load_or_create_config(&cfg_path_for_reload);
@@ -80,7 +95,18 @@ fn open_palette_window(
                 window,
                 cx,
             )
-        })
+        });
+
+        let view_for_focus = view.clone();
+        window.defer(cx, move |window, cx| {
+            win32::with_foreground_thread_attached(|| {
+                window.activate_window();
+            });
+            win32::apply_dwm_rounded_corners_to_foreground();
+            view_for_focus.update(cx, |v, cx| v.focus_input(window, cx));
+        });
+
+        view
     })
     .detach_and_log_err(cx);
 }
@@ -112,19 +138,22 @@ fn main() {
     if let Some(pos) = test_idx {
         let initial_skill = args.get(pos + 1).cloned().filter(|s| !s.is_empty());
         let use_vi = !cfg.language.eq_ignore_ascii_case("en");
+        let is_light_theme = cfg.is_light_theme();
+        let default_prefix = cfg.normalized_prefix();
         let vi_map = ViLocaleMap::load(&config_path);
         let idx = Rc::new(RefCell::new(SkillIndex::new(cfg)));
         gpui_kit::application()
             .with_assets(gpui_kit::assets::Assets)
             .run(move |cx| {
                 gpui_kit::init(cx);
-                Theme::change(ThemeMode::Dark, None, cx);
                 open_palette_window(
                     initial_skill,
+                    default_prefix,
                     idx,
                     config_path,
                     vi_map,
                     use_vi,
+                    is_light_theme,
                     |res, _win, cx| {
                         if let Some(txt) = res {
                             print!("{txt}");
@@ -152,7 +181,10 @@ fn main() {
     );
 
     let paste_delay = cfg.paste_delay_ms;
-    let use_vi = !cfg.language.eq_ignore_ascii_case("en");
+    let codex_auto_tab = cfg.codex_auto_tab;
+    let codex_char_delay = cfg.codex_char_delay_ms;
+    let codex_tab_delay = cfg.codex_tab_delay_ms;
+    let initial_light = cfg.is_light_theme();
     let vi_map = ViLocaleMap::load(&config_path);
     let idx = Rc::new(RefCell::new(SkillIndex::new(cfg)));
     idx.borrow_mut().refresh(false);
@@ -161,7 +193,15 @@ fn main() {
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
-            Theme::change(ThemeMode::Dark, None, cx);
+            Theme::change(
+                if initial_light {
+                    ThemeMode::Light
+                } else {
+                    ThemeMode::Dark
+                },
+                None,
+                cx,
+            );
 
             // Hidden 1x1 sentinel window keeps GPUI alive when the popup closes.
             let sentinel_opts = WindowOptions {
@@ -197,6 +237,10 @@ fn main() {
                             let idx_c = idx.clone();
                             let cfg_p = config_path.clone();
                             let vi_c = vi_map.clone();
+                            let saved_cfg = load_or_create_config(&cfg_p);
+                            let saved_prefix = saved_cfg.normalized_prefix();
+                            let saved_use_vi = !saved_cfg.language.eq_ignore_ascii_case("en");
+                            let saved_is_light = saved_cfg.is_light_theme();
                             let _ = cx.update(move |cx| {
                                 if *active.borrow() {
                                     return;
@@ -205,10 +249,12 @@ fn main() {
                                 let active_done = active.clone();
                                 open_palette_window(
                                     None,
+                                    saved_prefix,
                                     idx_c,
                                     cfg_p,
                                     vi_c,
-                                    use_vi,
+                                    saved_use_vi,
+                                    saved_is_light,
                                     move |_, win, _| {
                                         *active_done.borrow_mut() = false;
                                         win.remove_window();
@@ -219,6 +265,7 @@ fn main() {
                         }
                         Win32Event::OpenPicker {
                             target_hwnd,
+                            detected_prefix,
                             detected_skill,
                             anchor: _,
                         } => {
@@ -226,6 +273,10 @@ fn main() {
                             let idx_c = idx.clone();
                             let cfg_p = config_path.clone();
                             let vi_c = vi_map.clone();
+                            let saved_cfg = load_or_create_config(&cfg_p);
+                            let prefix = detected_prefix.unwrap_or_else(|| saved_cfg.normalized_prefix());
+                            let saved_use_vi = !saved_cfg.language.eq_ignore_ascii_case("en");
+                            let saved_is_light = saved_cfg.is_light_theme();
                             let _ = cx.update(move |cx| {
                                 if *active.borrow() {
                                     return;
@@ -234,16 +285,29 @@ fn main() {
                                 let active_done = active.clone();
                                 open_palette_window(
                                     detected_skill,
+                                    prefix,
                                     idx_c,
                                     cfg_p,
                                     vi_c,
-                                    use_vi,
+                                    saved_use_vi,
+                                    saved_is_light,
                                     move |res, win, _| {
                                         *active_done.borrow_mut() = false;
+                                        if res.is_some() {
+                                            // Absorb physical Enter key-up while our popup still owns focus.
+                                            win32::wait_for_enter_release();
+                                        }
                                         win.remove_window();
                                         if let Some(txt) = res {
                                             std::thread::spawn(move || {
-                                                paste_text_to_window(target_hwnd, &txt, paste_delay);
+                                                paste_text_to_window(
+                                                    target_hwnd,
+                                                    &txt,
+                                                    paste_delay,
+                                                    codex_auto_tab,
+                                                    codex_char_delay,
+                                                    codex_tab_delay,
+                                                );
                                             });
                                         }
                                     },

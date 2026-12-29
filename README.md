@@ -19,8 +19,25 @@
 
 **Agent Skill Palette** is a lightweight, single-file portable Windows launcher built in Rust with `gpui-kit`. It reads the `SKILL.md` skills already installed on your machine for AI coding agents, lets you search and inspect any skill's `--mode` / `--flag` options (if defined), and pastes the exact command straight into your editor or terminal—without modifying a single file inside your skill folders.
 
+### UI Showcase
+
+<table>
+  <tr>
+    <td align="center">
+      <strong>Linear Obsidian Dark</strong><br/>
+      <img src="assets/ui-preview-dark.svg" alt="Agent Skill Palette Dark UI" width="440" />
+    </td>
+    <td align="center">
+      <strong>Argus Porcelain Light (<code>Ctrl+T</code>)</strong><br/>
+      <img src="assets/ui-preview-light.svg" alt="Agent Skill Palette Light UI" width="440" />
+    </td>
+  </tr>
+</table>
+
 ### Highlights
 
+- **Dual-Pane Live Preview:** Left pane for fast keyboard-driven scanning; right pane for full unwrapped descriptions, command preview, and supported `--mode` / `--flag` chips.
+- **Dual Themes (`Ctrl+T`):** Instant toggle between **Linear Obsidian Dark** and **Argus Porcelain Light** (persisted in `config.json`) with native Windows 11 DWM rounded corners.
 - **Universal Read-Only Skill Discovery:** Automatically scans standard skill folders under `%USERPROFILE%` (Antigravity, Claude Code, Codex, shared `.agents/skills`, plus any custom folders in `config.json`) and deduplicates by skill name.
 - **Single Portable `.exe`:** Zero runtime dependencies (no Python, Node.js, or Rust needed to run). Automatically creates `config.json` on first launch.
 - **GPU-Accelerated 165Hz+ Fluent 2 UI:** Built on `gpui-kit` (Direct3D 11 / DirectWrite) with virtualized `uniform_list`, dark-slate translucent surfaces, distinct category icons, aligned columns, and unthrottled display-refresh pacing.
@@ -49,13 +66,17 @@
 |---|---|
 | `Alt+M` | Open Skill Palette when a target process is focused |
 | Type text | Filter skills, descriptions, or `--flags` in real time |
-| `↑` / `↓` / `PgUp` / `PgDn` | Move selection cursor |
-| `Tab` | Cycle category tabs (in Skill Picker view) |
+| `↑` / `↓` / `PgUp` / `PgDn` / `Ctrl+Home` / `Ctrl+End` | Navigate list cursor |
+| `Tab` / `Shift+Tab` | Cycle category tabs forward / backward (in Skill Picker view) |
 | `Space` | Toggle checkbox / radio flag (in Flags view) |
-| `Enter` | Open skill flags (or insert command immediately) |
-| `Backspace` | Return to Skill Picker (when search box is empty in Flags view) |
+| `Enter` / `Ctrl+Enter` | Open skill flags / Quick-insert skill immediately skipping flags |
+| `Backspace` / `Alt+←` | Return to Skill Picker (from Flags view) |
+| `Ctrl+T` | Toggle & save theme (`Dark` ↔ `Light`) |
+| `Ctrl+/` | Toggle & save invocation prefix (`/` Slash ↔ `$` Codex) |
+| `Ctrl+L` | Toggle & save language (`VI` ↔ `EN`) |
+| `Ctrl+,` | Open `config.json` in default editor |
 | `F5` | Reload `config.json` and re-scan skill directories |
-| `Esc` | Dismiss palette without modifying clipboard or input |
+| `Esc` | Clear search query (1st press) or dismiss palette (2nd press / empty) |
 
 ---
 

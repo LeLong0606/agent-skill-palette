@@ -1,0 +1,155 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 580" width="920" height="580" font-family="Segoe UI Variable, Segoe UI, system-ui, sans-serif">
+  <defs>
+    <clipPath id="win-clip">
+      <rect x="0" y="0" width="920" height="580" rx="8" ry="8"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#win-clip)">
+    <!-- Backdrop -->
+    <rect width="920" height="580" fill="#09090B"/>
+    <!-- Top 1px specular rim -->
+    <rect x="0" y="1" width="920" height="1" fill="#FFFFFF" fill-opacity="0.10"/>
+
+    <!-- Header -->
+    <rect x="0" y="2" width="920" height="54" fill="#0C0D12"/>
+    <line x1="0" y1="56" x2="920" y2="56" stroke="#272A36" stroke-opacity="0.55" stroke-width="1"/>
+    <!-- Search icon -->
+    <circle cx="26" cy="29" r="6.5" fill="none" stroke="#8B92A5" stroke-width="1.6"/>
+    <line x1="31" y1="34" x2="35" y2="38" stroke="#8B92A5" stroke-width="1.6" stroke-linecap="round"/>
+    <text x="48" y="34" fill="#8B92A5" font-size="14">Type to search skills, descriptions, or --flags...</text>
+
+    <!-- Header Pills -->
+    <rect x="708" y="15" width="64" height="28" rx="6" fill="#FFFFFF" fill-opacity="0.06"/>
+    <text x="740" y="33" text-anchor="middle" fill="#C8CCD6" font-size="12" font-weight="600">/ Slash</text>
+    <rect x="780" y="15" width="38" height="28" rx="6" fill="#FFFFFF" fill-opacity="0.06"/>
+    <text x="799" y="33" text-anchor="middle" fill="#818CF8" font-size="12" font-weight="600">VI</text>
+    <rect x="826" y="15" width="58" height="28" rx="6" fill="#FFFFFF" fill-opacity="0.06"/>
+    <text x="855" y="33" text-anchor="middle" fill="#C8CCD6" font-size="12" font-weight="600">Dark</text>
+
+    <!-- Category Bar -->
+    <rect x="0" y="57" width="920" height="40" fill="#0C0D12"/>
+    <line x1="0" y1="97" x2="920" y2="97" stroke="#272A36" stroke-opacity="0.55" stroke-width="1"/>
+    <rect x="14" y="64" width="68" height="26" rx="6" fill="#5E6AD2" fill-opacity="0.18"/>
+    <line x1="14" y1="89" x2="82" y2="89" stroke="#818CF8" stroke-width="2"/>
+    <text x="48" y="81" text-anchor="middle" fill="#818CF8" font-size="12" font-weight="600">All (42)</text>
+    <text x="142" y="81" text-anchor="middle" fill="#8B92A5" font-size="12" font-weight="500">With --mode (14)</text>
+    <text x="256" y="81" text-anchor="middle" fill="#8B92A5" font-size="12" font-weight="500">Workflow (12)</text>
+    <text x="366" y="81" text-anchor="middle" fill="#8B92A5" font-size="12" font-weight="500">Engineering (10)</text>
+    <text x="462" y="81" text-anchor="middle" fill="#8B92A5" font-size="12" font-weight="500">Design (6)</text>
+
+    <!-- Left Pane (400px) -->
+    <rect x="0" y="98" width="400" height="442" fill="#111217"/>
+    <line x1="400" y1="98" x2="400" y2="540" stroke="#272A36" stroke-opacity="0.55" stroke-width="1"/>
+
+    <!-- Active Row: /code-review -->
+    <rect x="8" y="106" width="380" height="38" rx="8" fill="#5E6AD2" fill-opacity="0.15"/>
+    <rect x="16" y="116" width="3" height="18" rx="1.5" fill="#818CF8"/>
+    <rect x="28" y="118" width="14" height="14" rx="3" fill="none" stroke="#818CF8" stroke-width="1.5"/>
+    <text x="50" y="130" fill="#F4F5F7" font-size="13.5" font-weight="600">/code-review</text>
+    <rect x="304" y="115" width="62" height="20" rx="4" fill="#5E6AD2" fill-opacity="0.18"/>
+    <text x="335" y="129" text-anchor="middle" fill="#818CF8" font-size="11.5" font-weight="500">4 modes</text>
+    <path d="M375 121 L380 125 L375 129" fill="none" stroke="#8B92A5" stroke-width="1.5" stroke-linecap="round"/>
+
+    <!-- Row 2: /write-tests -->
+    <rect x="28" y="159" width="14" height="14" rx="3" fill="none" stroke="#34D399" stroke-width="1.5"/>
+    <text x="50" y="171" fill="#F4F5F7" font-size="13.5" font-weight="600">/write-tests</text>
+    <rect x="304" y="156" width="62" height="20" rx="4" fill="#5E6AD2" fill-opacity="0.18"/>
+    <text x="335" y="170" text-anchor="middle" fill="#818CF8" font-size="11.5" font-weight="500">3 modes</text>
+    <path d="M375 162 L380 166 L375 170" fill="none" stroke="#8B92A5" stroke-width="1.5" stroke-linecap="round"/>
+
+    <!-- Row 3: /refactor-module -->
+    <rect x="28" y="200" width="14" height="14" rx="3" fill="none" stroke="#60A5FA" stroke-width="1.5"/>
+    <text x="50" y="212" fill="#F4F5F7" font-size="13.5" font-weight="600">/refactor-module</text>
+    <rect x="304" y="197" width="62" height="20" rx="4" fill="#5E6AD2" fill-opacity="0.18"/>
+    <text x="335" y="211" text-anchor="middle" fill="#818CF8" font-size="11.5" font-weight="500">2 modes</text>
+    <path d="M375 203 L380 207 L375 211" fill="none" stroke="#8B92A5" stroke-width="1.5" stroke-linecap="round"/>
+
+    <!-- Row 4: /api-docs -->
+    <rect x="28" y="241" width="14" height="14" rx="3" fill="none" stroke="#FBBF24" stroke-width="1.5"/>
+    <text x="50" y="253" fill="#F4F5F7" font-size="13.5" font-weight="600">/api-docs</text>
+    <rect x="292" y="238" width="74" height="20" rx="4" fill="#FFFFFF" fill-opacity="0.06"/>
+    <text x="329" y="252" text-anchor="middle" fill="#C8CCD6" font-size="11.5">Reasoning</text>
+
+    <!-- Row 5: /sql-optimize -->
+    <rect x="28" y="282" width="14" height="14" rx="3" fill="none" stroke="#34D399" stroke-width="1.5"/>
+    <text x="50" y="294" fill="#F4F5F7" font-size="13.5" font-weight="600">/sql-optimize</text>
+    <rect x="304" y="279" width="62" height="20" rx="4" fill="#5E6AD2" fill-opacity="0.18"/>
+    <text x="335" y="293" text-anchor="middle" fill="#818CF8" font-size="11.5" font-weight="500">3 modes</text>
+    <path d="M375 285 L380 289 L375 293" fill="none" stroke="#8B92A5" stroke-width="1.5" stroke-linecap="round"/>
+
+    <!-- Row 6: /debug-trace -->
+    <rect x="28" y="323" width="14" height="14" rx="3" fill="none" stroke="#38BDF8" stroke-width="1.5"/>
+    <text x="50" y="335" fill="#F4F5F7" font-size="13.5" font-weight="600">/debug-trace</text>
+    <rect x="304" y="320" width="62" height="20" rx="4" fill="#5E6AD2" fill-opacity="0.18"/>
+    <text x="335" y="334" text-anchor="middle" fill="#818CF8" font-size="11.5" font-weight="500">2 modes</text>
+    <path d="M375 326 L380 330 L375 334" fill="none" stroke="#8B92A5" stroke-width="1.5" stroke-linecap="round"/>
+
+    <!-- Row 7: /deploy-service -->
+    <rect x="28" y="364" width="14" height="14" rx="3" fill="none" stroke="#F472B6" stroke-width="1.5"/>
+    <text x="50" y="376" fill="#F4F5F7" font-size="13.5" font-weight="600">/deploy-service</text>
+    <rect x="304" y="361" width="62" height="20" rx="4" fill="#5E6AD2" fill-opacity="0.18"/>
+    <text x="335" y="375" text-anchor="middle" fill="#818CF8" font-size="11.5" font-weight="500">4 modes</text>
+    <path d="M375 367 L380 371 L375 375" fill="none" stroke="#8B92A5" stroke-width="1.5" stroke-linecap="round"/>
+
+    <!-- Row 8: /git-release -->
+    <rect x="28" y="405" width="14" height="14" rx="3" fill="none" stroke="#60A5FA" stroke-width="1.5"/>
+    <text x="50" y="417" fill="#F4F5F7" font-size="13.5" font-weight="600">/git-release</text>
+    <rect x="296" y="402" width="70" height="20" rx="4" fill="#FFFFFF" fill-opacity="0.06"/>
+    <text x="331" y="416" text-anchor="middle" fill="#C8CCD6" font-size="11.5">Workflow</text>
+
+    <!-- Right Live Preview Pane (520px) -->
+    <rect x="401" y="98" width="519" height="442" fill="#0D0E13"/>
+    <rect x="421" y="118" width="28" height="28" rx="7" fill="#5E6AD2" fill-opacity="0.18"/>
+    <rect x="428" y="125" width="14" height="14" rx="3" fill="none" stroke="#818CF8" stroke-width="1.5"/>
+    <text x="459" y="138" fill="#F4F5F7" font-size="16" font-weight="600">/code-review</text>
+    <rect x="830" y="122" width="70" height="22" rx="5" fill="#FFFFFF" fill-opacity="0.06"/>
+    <text x="865" y="137" text-anchor="middle" fill="#C8CCD6" font-size="11.5">Workflow</text>
+
+    <text x="421" y="172" fill="#C8CCD6" font-size="12.5">Review staged changes or pull requests for correctness, edge cases,</text>
+    <text x="421" y="190" fill="#C8CCD6" font-size="12.5">security risks, and maintainability before merging.</text>
+
+    <!-- Command Preview Box -->
+    <rect x="421" y="210" width="479" height="58" rx="8" fill="#111217" stroke="#272A36" stroke-opacity="0.55" stroke-width="1"/>
+    <text x="435" y="231" fill="#8B92A5" font-size="11.5" font-weight="500">Command to insert</text>
+    <text x="435" y="253" fill="#818CF8" font-size="13" font-weight="600">/code-review</text>
+
+    <!-- Supported Flags -->
+    <text x="421" y="294" fill="#8B92A5" font-size="11.5" font-weight="500">Supported options (4)</text>
+    <rect x="421" y="306" width="66" height="26" rx="5" fill="#FFFFFF" fill-opacity="0.06" stroke="#272A36" stroke-opacity="0.55"/>
+    <text x="454" y="323" text-anchor="middle" fill="#C8CCD6" font-size="12">--strict</text>
+    <rect x="495" y="306" width="78" height="26" rx="5" fill="#FFFFFF" fill-opacity="0.06" stroke="#272A36" stroke-opacity="0.55"/>
+    <text x="534" y="323" text-anchor="middle" fill="#C8CCD6" font-size="12">--security</text>
+    <rect x="581" y="306" width="62" height="26" rx="5" fill="#FFFFFF" fill-opacity="0.06" stroke="#272A36" stroke-opacity="0.55"/>
+    <text x="612" y="323" text-anchor="middle" fill="#C8CCD6" font-size="12">--perf</text>
+    <rect x="651" y="306" width="58" height="26" rx="5" fill="#FFFFFF" fill-opacity="0.06" stroke="#272A36" stroke-opacity="0.55"/>
+    <text x="680" y="323" text-anchor="middle" fill="#C8CCD6" font-size="12">--diff</text>
+
+    <text x="421" y="518" fill="#8B92A5" font-size="12">Enter to pick modes · Ctrl+Enter quick insert</text>
+
+    <!-- Footer -->
+    <rect x="0" y="540" width="920" height="40" fill="#08090C"/>
+    <line x1="0" y1="540" x2="920" y2="540" stroke="#272A36" stroke-opacity="0.55" stroke-width="1"/>
+    <text x="16" y="564" fill="#F4F5F7" font-size="12" font-weight="500">Insert: /code-review</text>
+    <text x="148" y="564" fill="#8B92A5" font-size="12">· 42 skills · Claude + Codex · by Lê Long</text>
+
+    <!-- Kbd Hints -->
+    <g fill="#FFFFFF" fill-opacity="0.06" stroke="#FFFFFF" stroke-opacity="0.12">
+      <rect x="646" y="549" width="26" height="22" rx="4"/>
+      <rect x="678" y="549" width="32" height="22" rx="4"/>
+      <rect x="716" y="549" width="46" height="22" rx="4"/>
+      <rect x="768" y="549" width="46" height="22" rx="4"/>
+      <rect x="820" y="549" width="44" height="22" rx="4"/>
+      <rect x="870" y="549" width="34" height="22" rx="4"/>
+    </g>
+    <g fill="#C8CCD6" font-size="11" text-anchor="middle">
+      <text x="659" y="564">↑↓</text>
+      <text x="694" y="564">Tab</text>
+      <text x="739" y="564">Ctrl+T</text>
+      <text x="791" y="564">Ctrl+/</text>
+      <text x="842" y="564">Ctrl+L</text>
+      <text x="887" y="564">Esc</text>
+    </g>
+  </g>
+  <!-- Outer Border -->
+  <rect x="0.5" y="0.5" width="919" height="579" rx="8" ry="8" fill="none" stroke="#272A36" stroke-opacity="0.9"/>
+</svg>
