@@ -1,31 +1,67 @@
 <div align="center">
   <img src="assets/app-icon.svg" width="88" height="88" alt="Agent Skill Palette icon" />
   <h1>Agent Skill Palette</h1>
-  <p><strong>Bảng chọn lệnh di động đọc các skill (<code>SKILL.md</code>) đã cài cho AI Agent trên Windows</strong></p>
+  <p><strong>Bảng chọn lệnh di động siêu nhanh trên Windows để tìm, cấu hình cờ <code>--mode</code> và chèn skill (<code>SKILL.md</code>) cho AI Agent</strong></p>
   <p>
     <a href="README.md">English</a> · <strong>Tiếng Việt</strong>
   </p>
+  <p>
+    <a href="https://github.com/LeLong0606/agent-skill-palette/releases/latest"><img src="https://img.shields.io/github/v/release/LeLong0606/agent-skill-palette?style=flat-square&color=3B82F6" alt="Latest Release" /></a>
+    <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-0EA5E9?style=flat-square" alt="Platform Windows 10/11" />
+    <img src="https://img.shields.io/badge/rust-2024%20%2B%20gpui--kit-F97316?style=flat-square" alt="Rust 2024 + gpui-kit" />
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-10B981?style=flat-square" alt="License PolyForm Noncommercial 1.0.0" /></a>
+  </p>
+</div>
+
+> Tác giả: **Lê Long** ([@LeLong0606](https://github.com/LeLong0606)) · Giấy phép: **[PolyForm Noncommercial 1.0.0](LICENSE)**
+
+---
+
+## Video & Demo Trực Quan (Walkthrough)
+
+<div align="center">
+  <img src="assets/demo-walkthrough.gif" width="800" alt="Video demo thao tác thực tế Agent Skill Palette: Alt+M tìm fuzzy, chọn mode/checkbox/enum, đặt con trỏ thông minh, Light theme, Codex $ và Action Panel" />
+  <p><em>Luồng thao tác hoàn chỉnh: nhấn <code>Alt+M</code> → tìm fuzzy → chọn mode Radio / Checkbox / <code>←/→</code> enum → tự dán lệnh kèm đặt con trỏ giữa skill &amp; flags · <a href="https://github.com/LeLong0606/agent-skill-palette/releases/latest">Xem video WebM nét cao (1280×760) tại Releases</a></em></p>
 </div>
 
 ---
 
-> Tác giả: **Lê Long** ([@LeLong0606](https://github.com/LeLong0606)) · Giấy phép: **[PolyForm Noncommercial 1.0.0](LICENSE)**
+## Tại sao nên dùng Agent Skill Palette?
 
-Công cụ Windows portable **1 file `.exe` duy nhất** (giao diện GPU `gpui-kit` Dual-Pane + System Tray, hỗ trợ cả **Linear Obsidian Dark** & **Argus Porcelain Light** qua `Ctrl+T` với bo góc Windows 11 DWM), tự động đọc các skill (`SKILL.md`) đã cài sẵn trên máy cho AI coding agent (**Antigravity**, **Claude Code**, **Codex**, **Cursor** hoặc thư mục tùy chọn), giúp bạn mở lên xem mô tả đầy đủ, chọn cờ `--mode` / `--flag` (nếu skill có định nghĩa) và chèn nhanh vào trình soạn thảo hoặc terminal mà không chỉnh sửa bất kỳ file gốc nào.
+Khi dùng nhiều AI coding agent (**Claude Code**, **OpenAI Codex CLI**, **Antigravity**, **Cursor**, **VS Code**), số lượng skill `SKILL.md` dễ tăng lên hàng chục hoặc hàng trăm lệnh, mỗi skill lại có `--mode`, `--flag`, tùy chọn enum hoặc tiền tố khác nhau (`/` hay `$`).
+
+| Khi chưa dùng tool | Khi dùng Agent Skill Palette (`Alt+M`) |
+|---|---|
+| Phải nhớ chính xác tên `/skill`, `$skill` và hàng loạt `--flag` | Bấm **`Alt+M`** ngay trong editor/terminal — tìm kiếm & xem chi tiết trong **&lt; 16–30 ms** |
+| Phải mở file `SKILL.md` đọc lại xem mode nào được phép dùng chung | **Dual-Pane Live Preview** hiển thị mô tả đầy đủ, `argument-hint`, nút Radio chống xung đột và chip cờ |
+| Dán lệnh xong phải bấm mũi tên trái nhiều lần để gõ prompt vào giữa | **Đặt con trỏ thông minh** tự dán `/skill  --flag` và đưa con trỏ vào đúng khoảng giữa |
+| Ngại tool ngoài sửa nhầm thư mục skill hoặc làm mất ảnh đang copy | **Chỉ đọc 100%** thư mục skill + **Bảo vệ Clipboard RAII** không bao giờ xóa ảnh/file/rich-text của bạn |
 
 ---
 
-## Giao diện trực quan (Dark & Light)
+## Thư viện ảnh giao diện (4 chế độ chính)
+
+> *Ảnh chụp minh họa bằng bộ skill mẫu phổ thông (`/code-review`, `/deploy-service`, `$sql-optimize`) trong môi trường demo sạch.*
 
 <table>
   <tr>
-    <td align="center">
-      <strong>Linear Obsidian Dark</strong><br/>
-      <img src="assets/ui-preview-dark.svg" alt="Giao diện Dark Agent Skill Palette" width="440" />
+    <td align="center" width="50%">
+      <strong>1. Dual-Pane Obsidian Dark (Tìm Fuzzy + Ghim + Live Preview)</strong><br/>
+      <img src="assets/screenshot-dark-dual-pane.png" alt="Giao diện Dual-Pane Dark" width="440" />
     </td>
-    <td align="center">
-      <strong>Argus Porcelain Light (<code>Ctrl+T</code>)</strong><br/>
-      <img src="assets/ui-preview-light.svg" alt="Giao diện Light Agent Skill Palette" width="440" />
+    <td align="center" width="50%">
+      <strong>2. Argus Porcelain Light (<code>Ctrl+T</code>) + Giao diện Tiếng Việt (<code>Ctrl+L</code>)</strong><br/>
+      <img src="assets/screenshot-light-theme.png" alt="Giao diện Light Tiếng Việt" width="440" />
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <strong>3. Màn chọn Flags: Radio + Checkbox + Enum <code>←/→</code> + Con trỏ thông minh</strong><br/>
+      <img src="assets/screenshot-flags-enum.png" alt="Giao diện chọn Flags và Enum" width="440" />
+    </td>
+    <td align="center" width="50%">
+      <strong>4. Chế độ Codex <code>$</code> (<code>Ctrl+/</code>) + Quick Action Panel (<code>Ctrl+K</code>)</strong><br/>
+      <img src="assets/screenshot-action-panel-codex.png" alt="Quick Action Panel và tiền tố Codex" width="440" />
     </td>
   </tr>
 </table>
@@ -34,69 +70,141 @@ Công cụ Windows portable **1 file `.exe` duy nhất** (giao diện GPU `gpui-
 
 ## 1. Dùng nhanh trong 30 giây
 
-1. Tải duy nhất file **`agent-skill-palette.exe`** từ [GitHub Releases](https://github.com/LeLong0606/agent-skill-palette/releases/latest) và đặt vào một thư mục riêng (ví dụ `D:\Tools\agent-skill-palette\`).
-2. **Double-click** `agent-skill-palette.exe` để chạy nền *(nếu Windows SmartScreen hiện cảnh báo vì file chưa ký số: bấm **More info → Run anyway**)*.
-3. Nhìn góc phải thanh Taskbar (**System Tray**) sẽ thấy icon ứng dụng:
-   - Chuột phải → tick **`Khởi động cùng Windows`** nếu muốn tự bật mỗi lần mở máy *(lưu vào `HKCU\...\Run`, không cần quyền Admin)*.
-4. Mở **Orca**, **Windows Terminal**, **VS Code**, hoặc **Cursor**, nhấn **`Alt+M`** để bật bảng chọn skill (nếu dòng đang gõ đã có `/ten-skill ` hoặc `$ten-skill `, popup mở thẳng danh sách cờ của skill đó).
+1. Tải duy nhất file **`agent-skill-palette.exe`** tại **[Latest Release](https://github.com/LeLong0606/agent-skill-palette/releases/latest)** và đặt vào thư mục riêng (ví dụ `D:\Tools\agent-skill-palette\`).
+2. **Double-click** `agent-skill-palette.exe` để chạy nền dưới System Tray *(nếu Windows SmartScreen cảnh báo file chưa ký số: bấm **More info → Run anyway**)*.
+3. Chuột phải icon trên **System Tray** để bật **`Khởi động cùng Windows`** (`HKCU\...\Run`, không cần quyền Admin), tải lại danh sách skill, hoặc mở `config.json`.
+4. Mở **Orca**, **Windows Terminal**, **VS Code**, hoặc **Cursor**, nhấn **`Alt+M`**, chọn skill/mode rồi nhấn **`Enter`** để chèn thẳng vào ô chat/terminal.
 
 ---
 
-## 2. Điều khiển trong bảng chọn
+## 2. Điểm nổi bật & Kiến trúc bên dưới
 
-- **Quét tất cả skill đã cài (mặc định):** Đọc mọi thư mục chứa `SKILL.md`, không phụ thuộc tiền tố tên skill.
-- **Chống chọn sai cờ (nếu skill có flags):**
-  - Nhóm **`MODE CHÍNH`** hoạt động kiểu **Radio** — chọn cái mới tự bỏ cái cũ.
-  - Nhóm **`TÙY CHỌN BỔ TRỢ`** cho phép tick nhiều cờ cùng lúc bằng `Space`.
-  - Skill không có flag sẽ chèn thẳng `/ten-skill ` khi bấm `Enter`.
-- **Phím tắt (100% không cần chuột):**
-  - Gõ chữ: lọc nhanh theo tên skill, mô tả, hoặc cờ `--flag`.
-  - `↑` / `↓` / `PgUp` / `PgDn` / `Ctrl+Home` / `Ctrl+End`: di chuyển dòng chọn.
-  - `Tab` / `Shift+Tab`: chuyển tiến / lùi giữa các nhóm danh mục skill.
-  - `Space`: chọn / bỏ chọn cờ (ở màn Flags).
-  - `Enter` / `Ctrl+Enter`: mở danh sách cờ / chèn thẳng skill bỏ qua màn flags.
-  - `Backspace` (khi ô tìm trống) / `Alt+←`: quay lại danh sách skill.
-  - `Ctrl+T`: chuyển & lưu giao diện (`Dark` ↔ `Light`).
-  - `Ctrl+/`: chuyển & lưu prefix (`/ Slash` ↔ `$ Codex`).
-  - `Ctrl+L`: chuyển & lưu ngôn ngữ (`VI` ↔ `EN`).
-  - `Ctrl+,`: mở nhanh file `config.json`.
-  - `F5`: quét lại danh sách skill ngay lập tức.
-  - `Esc`: lần 1 xóa ô tìm kiếm (nếu đang có chữ), lần 2 (hoặc khi ô trống) ẩn popup.
+- **Bật tức thì với cửa sổ GPU Pre-Warmed (`< 16–30 ms`):** Giữ sẵn 1 cửa sổ `gpui-kit` ẩn (`SW_HIDE` + `DWMWA_TRANSITIONS_FORCEDISABLED`), tự căn giữa đa màn hình & đa DPI bằng `AdjustWindowRectExForDpi` 2 bước, và tự ẩn gọn khi click ra ngoài (`WA_INACTIVE`).
+- **Hot-Path 0 đọc đĩa & Watcher nền `ReadDirectoryChangesW`:** Toàn bộ danh sách skill, `config.json`, `state.json`, `vi-map.json` được cache theo `(mtime, len)` trong RAM; luồng Win32 watcher nền (0% CPU khi nghỉ) tự động đồng bộ ngay khi bạn sửa `SKILL.md` hay `config.json`.
+- **Giao diện 165Hz+ Dual-Pane + Tìm kiếm Fuzzy & Ghim (`Ctrl+P`):** Chấm điểm theo ranh giới từ (ASCII fast-path & Unicode tiếng Việt), xếp hạng theo thói quen sử dụng (`state.json`), lọc `@agent` (`@claude`, `@codex`, `@project`), và hỗ trợ `aliases`.
+- **Đọc chuẩn `SKILL.md` 2026 & Tự nhận diện Dự án:** Hỗ trợ YAML đa dòng (`>` / `|`), `user-invocable: false`, `allowed-tools`, `argument-hint`, gắn nhãn nguồn (`Project`, `Claude`, `Codex`, `Antigravity`), và quét skill cục bộ trong dự án qua `workspace_roots`.
+- **Chống chọn sai cờ & Đặt con trỏ thông minh:**
+  - **Radio Mode** (`[--strict|--quick]`): chọn mode mới tự bỏ mode xung đột.
+  - **Checkbox bổ trợ** (`[--security]`): bật/tắt nhiều cờ bằng `Space`.
+  - **Xoay giá trị Enum trực tiếp** (`[--format json|yaml|md]`): bấm `←` / `→` (hoặc `Ctrl+←/→`) ngay trên dòng để đổi giá trị.
+  - **Đặt con trỏ thông minh:** chèn `/code-review  --strict --security` rồi tự lùi `VK_LEFT` để con trỏ nằm đúng sau `/code-review ` cho bạn gõ yêu cầu ngay.
+- **An toàn tuyệt đối:**
+  - **Chỉ đọc 100%:** Không sửa bất kỳ file nào trong thư mục skill; chặn symlink, đường dẫn mạng UNC (`\\...` / `//...`) và file quá khổ (`> 512 KB`).
+  - **Bảo vệ Clipboard bằng RAII Guard:** Giữ nguyên ảnh, file (`CF_HDROP`), rich-text, và không bao giờ xóa trắng clipboard nếu đang bị app khác khóa (tự chuyển sang gõ Unicode trực tiếp).
+  - **Kiểm tra cửa sổ đích trước khi dán:** Xác minh `IsWindow` + `GetForegroundWindow()` đúng với cửa sổ gốc trước khi gửi `Ctrl+V`; nếu app đang chạy quyền Admin (UIPI), tự chuyển an toàn sang copy clipboard.
 
 ---
 
-## 3. Tự động quét đa Agent (`%USERPROFILE%`)
+## 3. Cách viết `SKILL.md` để tool tự nhận `--mode`
 
-Khi chạy lần đầu, tool tự tạo `config.json` cạnh `.exe` (hoặc tại `%APPDATA%\agent-skill-palette\config.json` nếu thư mục `.exe` chỉ-đọc) và quét theo thứ tự ưu tiên:
+Bạn không cần cấu hình thêm gì—chỉ cần khai báo frontmatter chuẩn trong `SKILL.md`:
 
-1. `extra_skill_dirs` trong `config.json`
-2. `%USERPROFILE%\.gemini\antigravity-cli\skills` và `%USERPROFILE%\.gemini\config\skills`
-3. `%USERPROFILE%\.claude\skills`
-4. `%USERPROFILE%\.codex\skills` và `%USERPROFILE%\.agents\skills`
+```markdown
+---
+name: code-review
+description: Review staged diffs for correctness, races, and security issues.
+category: workflow
+argument-hint: "[--strict|--quick] [--security] [--format json|yaml|md]"
+allowed-tools: [Read, Grep, Git]
+---
+```
 
-*(Nếu cài trùng skill ở nhiều nơi, tool tự chống trùng theo tên skill.)*
+- `[--strict|--quick]` → tự nhận thành nhóm **Radio** (`MODE CHÍNH · Chọn 1`).
+- `[--security]` → tự nhận thành **Checkbox** (`TÙY CHỌN BỔ TRỢ · Space chọn nhiều`).
+- `[--format json|yaml|md]` → tự hiện pill **Enum** `◀ json ▶` xoay nhanh bằng `←` / `→`.
 
 ---
 
-## 4. Tùy biến & Tự build từ mã nguồn
+## 4. Phím tắt (100% dùng bàn phím)
 
-- **Đổi phím tắt:** Sửa `"hotkey": "Alt+Shift+M"` (hoặc `"Ctrl+Alt+M"`) trong `config.json` rồi khởi động lại.
-- **Danh sách app hỗ trợ:** Mặc định gồm `["Orca.exe", "WindowsTerminal.exe", "Code.exe", "Cursor.exe"]` — có thể thêm/bớt tùy ý trong `config.json`.
-- **Lọc tiền tố (tùy chọn):** Mặc định `"skill_prefixes": []` để quét toàn bộ; nếu muốn thu hẹp có thể điền danh sách tiền tố riêng.
-- **Tự build từ source:** Yêu cầu Rust `>= 1.101.0` + MSVC Build Tools trên Windows, sau đó chạy `cargo test` và `cargo build --release`.
+| Phím | Chức năng |
+|---|---|
+| `Alt+M` | Mở Skill Palette khi đang đứng ở ứng dụng mục tiêu |
+| Gõ chữ | Tìm fuzzy theo tên skill, `@agent` (`@claude`, `@codex`, `@project`), `aliases`, mô tả hoặc `--flag` |
+| `Ctrl+K` | Mở Quick Action Panel (Chèn, Chèn nhanh, Chỉ Copy, Mở `SKILL.md`, Mở Explorer, Ghim) |
+| `Ctrl+P` | Ghim / Bỏ ghim skill lên đầu danh sách |
+| `Ctrl+Shift+C` | Copy câu lệnh vào Clipboard (không dán) |
+| `Ctrl+O` | Mở đọc trực tiếp file `SKILL.md` |
+| `←` / `→` | Xoay giá trị enum (`--format json\|yaml\|md`), hoặc `Ctrl+←/→` khi đang lọc chữ |
+| `↑` / `↓` / `PgUp` / `PgDn` / `Ctrl+Home` / `Ctrl+End` | Di chuyển dòng chọn |
+| `Tab` / `Shift+Tab` | Chuyển tiến / lùi giữa các tab danh mục |
+| `Space` | Tick / bỏ tick cờ (trong màn hình Flags) |
+| `Enter` / `Ctrl+Enter` | Vào chọn flags / Chèn thẳng skill bỏ qua flags |
+| `Backspace` / `Alt+←` | Quay lại danh sách skill |
+| `Ctrl+T` | Chuyển & lưu giao diện (`Linear Obsidian Dark` ↔ `Argus Porcelain Light`) |
+| `Ctrl+/` | Chuyển & lưu prefix (`/` Slash ↔ `$` Codex) |
+| `Ctrl+L` | Chuyển & lưu ngôn ngữ giao diện (`VI` ↔ `EN`) |
+| `Ctrl+,` | Mở nhanh `config.json` và tự ẩn popup |
+| `F5` | Tải lại `config.json`, `vi-map.json` và ép quét lại toàn bộ skill |
+| `Esc` | Lần 1 xóa ô tìm (nếu có chữ), lần 2 (hoặc khi trống) ẩn popup |
 
 ---
 
-## 5. Giấy phép (Chỉ dùng phi thương mại)
+## 5. Thứ tự quét & Cấu hình `config.json` đầy đủ
 
-Mã nguồn và bản phát hành sử dụng giấy phép quốc tế **[PolyForm Noncommercial License 1.0.0](LICENSE)** (`PolyForm-Noncommercial-1.0.0`):
+Khi chạy lần đầu, tool tự tạo `config.json` cạnh `.exe` (hoặc ở `%APPDATA%\agent-skill-palette\config.json` nếu thư mục chỉ-đọc), và tách riêng lịch sử ghim/thói quen vào `state.json`.
 
-- **Được phép:** Tải về sử dụng cá nhân, học tập, nghiên cứu, thử nghiệm hoặc chỉnh sửa cho mục đích **phi thương mại** (phải giữ nguyên `LICENSE` và dòng bản quyền tác giả).
-- **Không được phép:** Mang đi bán, bán lại, đóng gói vào sản phẩm thương mại, hoặc viết lại/đổi tên để kinh doanh thu lợi khi chưa có giấy phép thương mại bằng văn bản từ tác giả **Lê Long** ([@LeLong0606](https://github.com/LeLong0606)).
+1. **Thư mục dự án đang mở** (nhận diện từ tiêu đề cửa sổ hoặc `workspace_roots`, bỏ qua `%USERPROFILE%`):
+   - `<project>\.claude\skills`, `<project>\.agents\skills`, `<project>\.codex\skills`
+2. `extra_skill_dirs` trong `config.json`
+3. `%USERPROFILE%\.gemini\antigravity-cli\skills` và `%USERPROFILE%\.gemini\config\skills`
+4. `%USERPROFILE%\.claude\skills`
+5. `%USERPROFILE%\.codex\skills` và `%USERPROFILE%\.agents\skills`
+
+```json
+{
+  "hotkey": "Alt+M",
+  "invoke_prefix": "/",
+  "target_processes": [
+    "Orca.exe",
+    "WindowsTerminal.exe",
+    "Code.exe",
+    "Cursor.exe"
+  ],
+  "extra_skill_dirs": [],
+  "workspace_roots": [],
+  "peek_exclude_processes": [],
+  "filter_mode": "all",
+  "skill_prefixes": [],
+  "language": "vi",
+  "theme": "dark",
+  "show_non_invocable": false,
+  "track_frecency": true,
+  "include": [],
+  "exclude": [],
+  "aliases": {},
+  "auto_peek_line": false,
+  "cursor_between_skill_and_flags": true,
+  "paste_delay_ms": 40,
+  "codex_auto_tab": false,
+  "codex_char_delay_ms": 18,
+  "codex_tab_delay_ms": 120
+}
+```
+
+- **Đổi phím tắt:** Sửa `"hotkey"` (ví dụ `"Alt+Shift+M"` hoặc `"Ctrl+Alt+M"`).
+- **Lệnh tắt (`aliases`):** Ví dụ `{"ship": "/git-release --dry-run"}` để gọi nhanh câu lệnh hay dùng.
+- **Đo độ trễ (`--perf-log` / `PALETTE_PERF_LOG=1`):** Xuất file CSV `t0..t6` thuần số vào `%LOCALAPPDATA%\agent-skill-palette\perf\` khi thoát app.
+- **Việt hóa tùy chỉnh (`vi-map.json`):** Đặt thêm file `vi-map.json` cạnh `config.json` với khóa `skills`, `flags`, `skill_flags`, `categories` để bổ sung mô tả tiếng Việt riêng mà không đụng tới `SKILL.md` gốc.
 
 ---
 
-## 6. Gỡ bỏ sạch sẽ (5 giây)
+## 6. Câu hỏi thường gặp (FAQ)
 
-1. Chuột phải icon trên System Tray → bỏ tick **`Khởi động cùng Windows`** (nếu đã bật) → chọn **`Thoát`**.
-2. Xóa file `agent-skill-palette.exe` và `config.json`. Không để lại bất kỳ dấu vết nào trong thư mục skill của bạn.
+- **Windows SmartScreen báo cảnh báo file chưa ký?** Bấm **More info → Run anyway** hoặc tự build từ source bằng Cargo.
+- **Nhấn `Alt+M` không thấy hiện?** Kiểm tra tên file `.exe` của app bạn đang dùng đã nằm trong `"target_processes"` của `config.json` chưa, hoặc rê chuột lên icon System Tray để xem phím tắt có bị phần mềm khác chiếm không.
+- **Dán vào cửa sổ chạy quyền Admin chỉ thấy copy chứ không tự paste?** Cơ chế bảo mật UIPI của Windows chặn tiến trình thường gửi phím vào tiến trình Admin; tool tự động bảo toàn bằng cách copy vào Clipboard — bạn chỉ cần bấm `Ctrl+V`.
+
+---
+
+## 7. Tự build từ mã nguồn & Giấy phép
+
+Yêu cầu Windows 10/11 (`x86_64`), **Rust `>= 1.101.0`** (`x86_64-pc-windows-msvc`) + Visual Studio C++ Build Tools:
+
+```powershell
+cargo test
+cargo clippy --all-targets -- -D warnings
+cargo build --release
+```
+
+Sản phẩm tuân theo giấy phép **[PolyForm Noncommercial License 1.0.0](LICENSE)**: miễn phí cho cá nhân, học tập và sử dụng phi thương mại; **nghiêm cấm** mang đi bán hoặc thương mại hóa dưới mọi hình thức nếu chưa có văn bản cho phép từ tác giả **Lê Long** ([@LeLong0606](https://github.com/LeLong0606)).

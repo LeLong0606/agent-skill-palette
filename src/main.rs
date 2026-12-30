@@ -3,36 +3,244 @@
 extern crate gpui_kit as gpui;
 
 mod config;
+mod fuzzy;
 mod i18n_vi;
 mod palette_view;
+mod perf;
 mod skill_index;
 mod theme;
+mod watcher;
 mod win32;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::*;
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-use crate::config::{load_or_create_config, resolve_config_path};
-use crate::i18n_vi::ViLocaleMap;
-use crate::palette_view::PaletteView;
-use crate::skill_index::{SkillIndex, discover_skill_sources};
+use crate::config::{
+    AppConfig, CachedConfig, SharedStateStore, load_or_create_config, now_unix_secs,
+    resolve_config_path, resolve_state_path,
+};
+use crate::i18n_vi::CachedViLocaleMap;
+use crate::palette_view::{InsertPayload, PaletteView, ReloadSnapshot, UiSyncConfig};
+use crate::perf::PendingTrace;
+use crate::skill_index::{
+    ScannedSource, SkillIndex, discover_global_sources, scan_global_sources_only,
+    scan_project_sources_only,
+};
+use crate::watcher::{DirWatcher, WatcherEvent};
 use crate::win32::{SingleInstanceMutex, Win32Event, paste_text_to_window, start_win32_thread};
 
+struct RuntimeState {
+    config_cache: CachedConfig,
+    vi_cache: CachedViLocaleMap,
+    aliases_gen: u64,
+    paste_delay_ms: u64,
+    codex_auto_tab: bool,
+    codex_char_delay_ms: u64,
+    codex_tab_delay_ms: u64,
+    track_frecency: bool,
+    invoke_prefix: char,
+    use_vi: bool,
+    is_light: bool,
+    cursor_between_skill_and_flags: bool,
+}
+
+impl RuntimeState {
+    fn from_initial(cfg: AppConfig, config_path: &Path) -> Self {
+        let vi_cache = CachedViLocaleMap::load_initial(config_path);
+        let config_cache = CachedConfig::new(config_path.to_path_buf(), cfg.clone());
+        Self {
+            config_cache,
+            vi_cache,
+            aliases_gen: 1,
+            paste_delay_ms: cfg.paste_delay_ms,
+            codex_auto_tab: cfg.codex_auto_tab,
+            codex_char_delay_ms: cfg.codex_char_delay_ms,
+            codex_tab_delay_ms: cfg.codex_tab_delay_ms,
+            track_frecency: cfg.track_frecency,
+            invoke_prefix: cfg.normalized_prefix(),
+            use_vi: !cfg.language.eq_ignore_ascii_case("en"),
+            is_light: cfg.is_light_theme(),
+            cursor_between_skill_and_flags: cfg.cursor_between_skill_and_flags,
+        }
+    }
+
+    /// Sync config and vi-map using lightweight `(mtime, len)` file stamps (0 JSON/alloc when unchanged).
+    fn sync_from_disk(&mut self, force: bool) -> (AppConfig, bool, bool) {
+        let prev_aliases = self.config_cache.current().aliases.clone();
+        let (cfg, cfg_changed) = self.config_cache.load_if_changed(force);
+        if cfg_changed {
+            if prev_aliases != cfg.aliases {
+                self.aliases_gen += 1;
+            }
+            self.paste_delay_ms = cfg.paste_delay_ms;
+            self.codex_auto_tab = cfg.codex_auto_tab;
+            self.codex_char_delay_ms = cfg.codex_char_delay_ms;
+            self.codex_tab_delay_ms = cfg.codex_tab_delay_ms;
+            self.track_frecency = cfg.track_frecency;
+            self.invoke_prefix = cfg.normalized_prefix();
+            self.use_vi = !cfg.language.eq_ignore_ascii_case("en");
+            self.is_light = cfg.is_light_theme();
+            self.cursor_between_skill_and_flags = cfg.cursor_between_skill_and_flags;
+        }
+        let (_, _, vi_changed) = self.vi_cache.load_if_changed(force);
+        (cfg, cfg_changed || vi_changed, cfg_changed)
+    }
+
+    fn current_cfg(&self) -> AppConfig {
+        self.config_cache.current().clone()
+    }
+
+    fn to_ui_sync(&self) -> UiSyncConfig {
+        UiSyncConfig {
+            vi_map: self.vi_cache.snapshot(),
+            vi_map_gen: self.vi_cache.generation(),
+            aliases: self.config_cache.current().aliases.clone(),
+            aliases_gen: self.aliases_gen,
+            track_frecency: self.track_frecency,
+            invoke_prefix: self.invoke_prefix,
+            use_vi: self.use_vi,
+            is_light: self.is_light,
+            cursor_between_skill_and_flags: self.cursor_between_skill_and_flags,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct ActiveSession {
+    target_hwnd: isize,
+    is_manual: bool,
+    session_id: u64,
+    copy_only_fallback: bool,
+}
+
+fn should_paste_session(has_payload: bool, session: &ActiveSession) -> bool {
+    has_payload && !session.is_manual && !session.copy_only_fallback
+}
+
+#[derive(Clone)]
+struct PrewarmedPalette {
+    window_handle: AnyWindowHandle,
+    view: Entity<PaletteView>,
+    hwnd: isize,
+}
+
+struct CachedTitleProject {
+    hwnd: isize,
+    title: String,
+    project_dir: Option<PathBuf>,
+}
+
+type DoneCallback = Rc<dyn Fn(Option<InsertPayload>, &mut Window, &mut App)>;
+
+struct PasteFlightGuard(Arc<AtomicBool>);
+impl Drop for PasteFlightGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+fn raw_hwnd_from_window(window: &Window) -> isize {
+    if let Ok(wh) = HasWindowHandle::window_handle(window)
+        && let RawWindowHandle::Win32(h) = wh.as_raw()
+    {
+        return h.hwnd.get();
+    }
+    0
+}
+
+fn reload_all_state(
+    idx: &Rc<RefCell<SkillIndex>>,
+    rt: &Rc<RefCell<RuntimeState>>,
+    shared_state: &SharedStateStore,
+    force: bool,
+) -> ReloadSnapshot {
+    let (new_cfg, _, _) = rt.borrow_mut().sync_from_disk(force);
+    let ui_sync = rt.borrow().to_ui_sync();
+    let (st_snap, st_gen, _) = shared_state.reload_if_changed(force);
+
+    let mut idx_borrow = idx.borrow_mut();
+    idx_borrow.update_config(new_cfg);
+    let snap = idx_borrow.refresh_snapshot_if_needed(force);
+    drop(idx_borrow);
+    win32::notify_win32_reload();
+    (snap, ui_sync, st_snap, st_gen)
+}
+
+fn record_frecency_async(shared_state: SharedStateStore, skill_name: Option<String>, enabled: bool) {
+    if !enabled {
+        return;
+    }
+    let Some(name) = skill_name else {
+        return;
+    };
+    std::thread::spawn(move || {
+        shared_state.record_use(&name, now_unix_secs());
+    });
+}
+
+fn collect_watched_skill_dirs(cfg: &AppConfig) -> Vec<PathBuf> {
+    discover_global_sources(cfg)
+        .into_iter()
+        .map(|s| s.path)
+        .filter(|p| p.is_dir())
+        .collect()
+}
+
+fn reconcile_watcher(
+    watcher_handle: &Rc<RefCell<Option<DirWatcher>>>,
+    cfg: &AppConfig,
+    config_path: &Path,
+) {
+    if let Some(w) = watcher_handle.borrow().as_ref() {
+        let cfg_dir = config_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf();
+        w.reconcile(collect_watched_skill_dirs(cfg), cfg_dir);
+    }
+}
+
+fn global_skills_channel_send(
+    gen_id: u64,
+    cfg: AppConfig,
+    tx: std::sync::mpsc::Sender<(u64, Vec<ScannedSource>)>,
+) {
+    std::thread::spawn(move || {
+        let scanned = scan_global_sources_only(&cfg);
+        let _ = tx.send((gen_id, scanned));
+    });
+}
+
 #[allow(clippy::too_many_arguments)]
-fn open_palette_window(
+fn spawn_palette_window(
     initial_skill: Option<String>,
     invoke_prefix: char,
     index: Rc<RefCell<SkillIndex>>,
-    config_path: std::path::PathBuf,
-    vi_map: ViLocaleMap,
+    runtime: Rc<RefCell<RuntimeState>>,
+    config_path: PathBuf,
+    shared_state: SharedStateStore,
     use_vi: bool,
     is_light_theme: bool,
-    on_done: impl Fn(Option<String>, &mut Window, &mut App) + 'static,
+    cursor_between_skill_and_flags: bool,
+    cloak_during_init: bool,
+    focus_on_create: bool,
+    target_monitor_id: Option<u64>,
+    active_popup: Option<Rc<Cell<bool>>>,
+    watcher_handle: Option<Rc<RefCell<Option<DirWatcher>>>>,
+    global_gen: Option<Rc<Cell<u64>>>,
+    on_done: impl Fn(Option<InsertPayload>, &mut Window, &mut App) + 'static,
+    on_hide_only: impl Fn(&mut Window, &mut App) -> bool + 'static,
+    on_quit_app: impl Fn(&mut Window, &mut App) + 'static,
     cx: &mut App,
-) {
+) -> gpui::Task<gpui::Result<(AnyWindowHandle, Entity<PaletteView>, isize)>> {
     Theme::change(
         if is_light_theme {
             ThemeMode::Light
@@ -43,13 +251,25 @@ fn open_palette_window(
         cx,
     );
 
+    let target_display = target_monitor_id.and_then(|raw_id| {
+        cx.displays()
+            .into_iter()
+            .find(|d| u64::from(d.id()) == raw_id)
+            .map(|d| d.id())
+    });
+
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::centered(None, size(px(920.), px(580.)), cx)),
+        window_bounds: Some(WindowBounds::centered(
+            target_display,
+            size(px(920.), px(580.)),
+            cx,
+        )),
+        display_id: target_display,
         titlebar: None,
         kind: WindowKind::PopUp,
         is_movable: true,
-        focus: true,
-        show: true,
+        focus: focus_on_create,
+        show: !cloak_during_init,
         window_background: WindowBackgroundAppearance::Transparent,
         inactive_frame_interval: None,
         low_power_frame_interval: None,
@@ -58,9 +278,28 @@ fn open_palette_window(
     };
 
     let idx_for_reload = index.clone();
+    let rt_for_reload = runtime.clone();
+    let shared_for_reload = shared_state.clone();
     let cfg_path_for_reload = config_path.clone();
+    let rt_borrow = runtime.borrow();
+    let vi_map = rt_borrow.vi_cache.snapshot();
+    let vi_map_gen = rt_borrow.vi_cache.generation();
+    let aliases = rt_borrow.config_cache.current().aliases.clone();
+    let aliases_gen = rt_borrow.aliases_gen;
+    let track_frecency = rt_borrow.track_frecency;
+    drop(rt_borrow);
 
-    gpui_kit::open_window(options, cx, move |window, cx| {
+    let hwnd_slot = Rc::new(Cell::new(0isize));
+    let hwnd_out = hwnd_slot.clone();
+
+    let open_task = gpui_kit::open_window(options, cx, move |window, cx| {
+        let hwnd = raw_hwnd_from_window(window);
+        hwnd_slot.set(hwnd);
+        if hwnd != 0 {
+            win32::configure_popup_dwm(hwnd);
+        }
+        window.on_window_should_close(cx, move |window, cx| on_hide_only(window, cx));
+
         let mut idx_borrow = index.borrow_mut();
         let view = cx.new(|cx| {
             PaletteView::new(
@@ -68,58 +307,69 @@ fn open_palette_window(
                 invoke_prefix,
                 &mut idx_borrow,
                 config_path.clone(),
-                vi_map.clone(),
+                shared_state,
+                track_frecency,
+                aliases,
+                aliases_gen,
+                vi_map,
+                vi_map_gen,
                 use_vi,
                 is_light_theme,
+                cursor_between_skill_and_flags,
+                active_popup,
                 on_done,
                 move || {
-                    let new_cfg = load_or_create_config(&cfg_path_for_reload);
-                    let mut idx = idx_for_reload.borrow_mut();
-                    idx.update_config(new_cfg);
-                    idx.refresh(true);
-                    (
-                        idx.list_skills(),
-                        idx.detected_agents().to_vec(),
-                        idx.scanned_paths().to_vec(),
-                    )
+                    if let Some(gg) = &global_gen {
+                        gg.set(gg.get().wrapping_add(1));
+                    }
+                    let snap =
+                        reload_all_state(&idx_for_reload, &rt_for_reload, &shared_for_reload, true);
+                    if let Some(wh) = &watcher_handle {
+                        let cfg_snap = rt_for_reload.borrow().current_cfg();
+                        reconcile_watcher(wh, &cfg_snap, &cfg_path_for_reload);
+                    }
+                    snap
                 },
                 |p| {
                     win32::open_file_in_shell(p);
                 },
-                |_win, cx| {
-                    win32::shutdown_tray();
-                    std::thread::sleep(std::time::Duration::from_millis(40));
-                    cx.quit();
-                    std::process::exit(0);
-                },
+                on_quit_app,
                 window,
                 cx,
             )
         });
 
-        let view_for_focus = view.clone();
-        window.defer(cx, move |window, cx| {
-            win32::with_foreground_thread_attached(|| {
-                window.activate_window();
+        if focus_on_create {
+            let view_for_focus = view.clone();
+            window.defer(cx, move |window, cx| {
+                win32::with_foreground_thread_attached(|| {
+                    window.activate_window();
+                });
+                view_for_focus.update(cx, |v, cx| v.focus_input(window, cx));
             });
-            win32::apply_dwm_rounded_corners_to_foreground();
-            view_for_focus.update(cx, |v, cx| v.focus_input(window, cx));
-        });
+        }
 
         view
+    });
+
+    cx.spawn(async move |_| {
+        let (handle, view) = open_task.await?;
+        Ok((handle, view, hwnd_out.get()))
     })
-    .detach_and_log_err(cx);
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    let perf_flag = args.iter().any(|a| a == "--perf-log");
+    perf::init(perf_flag);
+
     let config_path = resolve_config_path();
     let cfg = load_or_create_config(&config_path);
 
     if args.iter().any(|a| a == "--check") {
         let mut idx = SkillIndex::new(cfg.clone());
         let skills = idx.list_skills();
-        let sources = discover_skill_sources(&cfg);
+        let sources = discover_global_sources(&cfg);
         println!("Config: {}", config_path.display());
         println!(
             "Hotkey: {} | Targets: {:?}",
@@ -139,35 +389,57 @@ fn main() {
         let initial_skill = args.get(pos + 1).cloned().filter(|s| !s.is_empty());
         let use_vi = !cfg.language.eq_ignore_ascii_case("en");
         let is_light_theme = cfg.is_light_theme();
+        let cursor_between = cfg.cursor_between_skill_and_flags;
         let default_prefix = cfg.normalized_prefix();
-        let vi_map = ViLocaleMap::load(&config_path);
+        let state_path = resolve_state_path(&config_path);
+        let shared_state = SharedStateStore::load_shared(&state_path);
+        let rt = Rc::new(RefCell::new(RuntimeState::from_initial(
+            cfg.clone(),
+            &config_path,
+        )));
         let idx = Rc::new(RefCell::new(SkillIndex::new(cfg)));
         gpui_kit::application()
             .with_assets(gpui_kit::assets::Assets)
             .run(move |cx| {
                 gpui_kit::init(cx);
-                open_palette_window(
+                let _task = spawn_palette_window(
                     initial_skill,
                     default_prefix,
                     idx,
+                    rt,
                     config_path,
-                    vi_map,
+                    shared_state,
                     use_vi,
                     is_light_theme,
+                    cursor_between,
+                    false,
+                    true,
+                    None,
+                    None,
+                    None,
+                    None,
                     |res, _win, cx| {
-                        if let Some(txt) = res {
-                            print!("{txt}");
+                        if let Some(payload) = res {
+                            print!("{}", payload.text);
                         }
+                        let _ = perf::flush_to_disk();
+                        cx.quit();
+                    },
+                    |_, _| true,
+                    |_, cx| {
+                        let _ = perf::flush_to_disk();
                         cx.quit();
                     },
                     cx,
                 );
+                _task.detach();
             });
         return;
     }
 
     let _mutex = SingleInstanceMutex::acquire("Local\\AgentSkillPaletteRsMutex");
     if _mutex.already_running {
+        win32::wakeup_existing_instance();
         return;
     }
 
@@ -175,17 +447,31 @@ fn main() {
     start_win32_thread(
         cfg.hotkey.clone(),
         cfg.target_processes.clone(),
+        cfg.workspace_roots.clone(),
+        cfg.peek_exclude_processes.clone(),
         cfg.auto_peek_line,
         config_path.clone(),
         tx,
     );
 
-    let paste_delay = cfg.paste_delay_ms;
-    let codex_auto_tab = cfg.codex_auto_tab;
-    let codex_char_delay = cfg.codex_char_delay_ms;
-    let codex_tab_delay = cfg.codex_tab_delay_ms;
+    let (watcher_tx, watcher_rx) = smol::channel::unbounded::<WatcherEvent>();
+    let watcher_dirs = collect_watched_skill_dirs(&cfg);
+    let watcher_handle = Rc::new(RefCell::new(DirWatcher::start(
+        watcher_dirs,
+        config_path.clone(),
+        watcher_tx,
+    )));
+
     let initial_light = cfg.is_light_theme();
-    let vi_map = ViLocaleMap::load(&config_path);
+    let initial_prefix = cfg.normalized_prefix();
+    let initial_use_vi = !cfg.language.eq_ignore_ascii_case("en");
+    let initial_between = cfg.cursor_between_skill_and_flags;
+    let state_path = resolve_state_path(&config_path);
+    let shared_state = SharedStateStore::load_shared(&state_path);
+    let rt = Rc::new(RefCell::new(RuntimeState::from_initial(
+        cfg.clone(),
+        &config_path,
+    )));
     let idx = Rc::new(RefCell::new(SkillIndex::new(cfg)));
     idx.borrow_mut().refresh(false);
 
@@ -193,6 +479,7 @@ fn main() {
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            cx.set_quit_mode(QuitMode::Explicit);
             Theme::change(
                 if initial_light {
                     ThemeMode::Light
@@ -203,117 +490,593 @@ fn main() {
                 cx,
             );
 
-            // Hidden 1x1 sentinel window keeps GPUI alive when the popup closes.
-            let sentinel_opts = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds {
-                    origin: point(px(-32000.), px(-32000.)),
-                    size: size(px(1.), px(1.)),
-                })),
-                titlebar: None,
-                show: false,
-                focus: false,
-                ..Default::default()
+            let active_popup: Rc<Cell<bool>> = Rc::new(Cell::new(false));
+            let paste_in_flight: Arc<AtomicBool> = Arc::new(AtomicBool::new(false));
+            let project_gen: Rc<Cell<u64>> = Rc::new(Cell::new(0));
+            let global_gen: Rc<Cell<u64>> = Rc::new(Cell::new(0));
+            let session_counter: Rc<Cell<u64>> = Rc::new(Cell::new(0));
+            let pending_session: Rc<RefCell<Option<ActiveSession>>> = Rc::new(RefCell::new(None));
+            let prewarmed: Rc<RefCell<Option<PrewarmedPalette>>> = Rc::new(RefCell::new(None));
+            let cached_project_title: Rc<RefCell<Option<CachedTitleProject>>> =
+                Rc::new(RefCell::new(None));
+
+            let shutdown_app = {
+                let watcher_c = watcher_handle.clone();
+                Rc::new(move |cx: &mut App| {
+                    let _ = perf::flush_to_disk();
+                    if let Some(mut w) = watcher_c.borrow_mut().take() {
+                        w.shutdown();
+                    }
+                    win32::shutdown_tray();
+                    cx.quit();
+                })
             };
-            gpui_kit::open_window(sentinel_opts, cx, |_, cx| cx.new(|_| EmptySentinel))
-                .detach_and_log_err(cx);
 
-            let active_popup: Rc<RefCell<bool>> = Rc::new(RefCell::new(false));
+            let prewarmed_for_done = prewarmed.clone();
+            let pending_for_done = pending_session.clone();
+            let active_for_done = active_popup.clone();
+            let paste_for_done = paste_in_flight.clone();
+            let proj_gen_for_done = project_gen.clone();
+            let rt_for_done = rt.clone();
+            let shared_for_done = shared_state.clone();
 
+            let hide_and_complete: DoneCallback =
+                Rc::new(move |res, _win, cx| {
+                    let popup_hwnd = prewarmed_for_done
+                        .borrow()
+                        .as_ref()
+                        .map(|p| p.hwnd)
+                        .unwrap_or(0);
+                    let Some(session) = pending_for_done.borrow_mut().take() else {
+                        // Even if no active session remains, `Esc` / `WM_CLOSE` must still hide a visible popup.
+                        if res.is_none() {
+                            let active_async = active_for_done.clone();
+                            cx.spawn(async move |_| {
+                                win32::hide_popup_and_restore_target(popup_hwnd, 0, false);
+                                active_async.set(false);
+                            })
+                            .detach();
+                        }
+                        return;
+                    };
+                    let should_paste = should_paste_session(res.is_some(), &session);
+                    proj_gen_for_done.set(proj_gen_for_done.get().wrapping_add(1));
+
+                    let track_frec = rt_for_done.borrow().track_frecency;
+                    let paste_cfg = if should_paste {
+                        let rt_snap = rt_for_done.borrow();
+                        Some((
+                            rt_snap.paste_delay_ms,
+                            rt_snap.codex_auto_tab,
+                            rt_snap.codex_char_delay_ms,
+                            rt_snap.codex_tab_delay_ms,
+                        ))
+                    } else {
+                        None
+                    };
+
+                    // Run Win32 hide/restore and paste dispatch on a subsequent foreground turn so
+                    // PaletteView's entity lease, AppCell borrow, and gpui-fast's `callbacks.input`
+                    // are completely released first (never call `pw.view.update` synchronously inside `on_done`).
+                    let active_async = active_for_done.clone();
+                    let paste_async = paste_for_done.clone();
+                    let shared_async = shared_for_done.clone();
+                    cx.spawn(async move |_| {
+                        if should_paste && win32::are_confirm_keys_down() {
+                            let deadline =
+                                std::time::Instant::now() + Duration::from_millis(400);
+                            while std::time::Instant::now() < deadline
+                                && win32::are_confirm_keys_down()
+                            {
+                                smol::Timer::after(Duration::from_millis(10)).await;
+                            }
+                            smol::Timer::after(Duration::from_millis(25)).await;
+                        }
+                        win32::hide_popup_and_restore_target(
+                            popup_hwnd,
+                            session.target_hwnd,
+                            should_paste,
+                        );
+                        if let Some(payload) = res {
+                            if let Some((
+                                paste_delay,
+                                codex_auto_tab,
+                                codex_char_delay,
+                                codex_tab_delay,
+                            )) = paste_cfg
+                            {
+                                paste_async.store(true, Ordering::Release);
+                                active_async.set(false);
+                                let skill_name = payload.skill_name.clone();
+                                let target_hwnd = session.target_hwnd;
+                                std::thread::spawn(move || {
+                                    let _guard = PasteFlightGuard(paste_async);
+                                    paste_text_to_window(
+                                        target_hwnd,
+                                        &payload.text,
+                                        payload.cursor_left_steps,
+                                        paste_delay,
+                                        codex_auto_tab,
+                                        codex_char_delay,
+                                        codex_tab_delay,
+                                    );
+                                    record_frecency_async(shared_async, skill_name, track_frec);
+                                });
+                            } else {
+                                active_async.set(false);
+                                let skill_name = payload.skill_name.clone();
+                                std::thread::spawn(move || {
+                                    let _ = win32::copy_to_clipboard(&payload.text);
+                                    if track_frec && let Some(name) = skill_name {
+                                        shared_async.record_use(&name, now_unix_secs());
+                                    }
+                                });
+                            }
+                        } else {
+                            active_async.set(false);
+                        }
+                    })
+                    .detach();
+                });
+
+            let hide_on_close_cb = hide_and_complete.clone();
+            let shutdown_for_quit = shutdown_app.clone();
+            let open_task = spawn_palette_window(
+                None,
+                initial_prefix,
+                idx.clone(),
+                rt.clone(),
+                config_path.clone(),
+                shared_state.clone(),
+                initial_use_vi,
+                initial_light,
+                initial_between,
+                true,
+                false,
+                None,
+                Some(active_popup.clone()),
+                Some(watcher_handle.clone()),
+                Some(global_gen.clone()),
+                {
+                    let cb = hide_and_complete.clone();
+                    move |res, win, cx| cb(res, win, cx)
+                },
+                move |win, cx| {
+                    hide_on_close_cb(None, win, cx);
+                    false
+                },
+                move |_, cx| shutdown_for_quit(cx),
+                cx,
+            );
+
+            // Store pre-warmed handle without calling `ShowWindow` (`show: false` keeps frame 0 hidden).
+            let prewarmed_init = prewarmed.clone();
+            let shutdown_for_init = shutdown_app.clone();
+            cx.spawn(async move |cx| {
+                match open_task.await {
+                    Ok((handle, view, hwnd)) => {
+                        *prewarmed_init.borrow_mut() = Some(PrewarmedPalette {
+                            window_handle: handle,
+                            view,
+                            hwnd,
+                        });
+                    }
+                    Err(err) => {
+                        eprintln!("Failed to initialize pre-warmed palette window: {err}");
+                        cx.update(move |cx| shutdown_for_init(cx));
+                    }
+                }
+            })
+            .detach();
+
+            // Project overlay async channel
+            type ProjReadyMsg = (u64, isize, String, Option<PathBuf>, Vec<ScannedSource>);
+            let (proj_tx, proj_rx) = smol::channel::unbounded::<ProjReadyMsg>();
+            {
+                let idx_p = idx.clone();
+                let proj_gen_p = project_gen.clone();
+                let prewarmed_p = prewarmed.clone();
+                let cache_title_p = cached_project_title.clone();
+                cx.spawn(async move |cx| {
+                    while let Ok((gen_id, target_hwnd, title, dir_opt, scanned)) =
+                        proj_rx.recv().await
+                    {
+                        if gen_id != proj_gen_p.get() {
+                            continue;
+                        }
+                        *cache_title_p.borrow_mut() = Some(CachedTitleProject {
+                            hwnd: target_hwnd,
+                            title,
+                            project_dir: dir_opt.clone(),
+                        });
+                        if let Some(proj_dir) = dir_opt {
+                            let snap = idx_p.borrow_mut().apply_project_overlay(proj_dir, scanned);
+                            if let Some(pw) = prewarmed_p.borrow().as_ref() {
+                                let view = pw.view.clone();
+                                cx.update(move |cx| {
+                                    view.update(cx, |v, cx| v.apply_async_snapshot(snap, cx));
+                                });
+                            }
+                        }
+                    }
+                })
+                .detach();
+            }
+
+            // Global background rescan channel triggered by DirWatcher
+            let (global_scan_tx, global_scan_rx) =
+                std::sync::mpsc::channel::<(u64, Vec<ScannedSource>)>();
+            {
+                let (async_g_tx, async_g_rx) =
+                    smol::channel::unbounded::<(u64, Vec<ScannedSource>)>();
+                std::thread::spawn(move || {
+                    while let Ok(msg) = global_scan_rx.recv() {
+                        if async_g_tx.send_blocking(msg).is_err() {
+                            break;
+                        }
+                    }
+                });
+                let idx_g = idx.clone();
+                let prewarmed_g = prewarmed.clone();
+                let global_gen_g = global_gen.clone();
+                cx.spawn(async move |cx| {
+                    while let Ok((gen_id, scanned)) = async_g_rx.recv().await {
+                        if gen_id != global_gen_g.get() {
+                            continue;
+                        }
+                        let snap = idx_g.borrow_mut().apply_global_scanned(scanned);
+                        if let Some(pw) = prewarmed_g.borrow().as_ref() {
+                            let view = pw.view.clone();
+                            cx.update(move |cx| {
+                                view.update(cx, |v, cx| v.apply_async_snapshot(snap, cx));
+                            });
+                        }
+                    }
+                })
+                .detach();
+            }
+
+            // Watcher event listener
+            {
+                let rt_w = rt.clone();
+                let idx_w = idx.clone();
+                let shared_w = shared_state.clone();
+                let prewarmed_w = prewarmed.clone();
+                let watcher_w = watcher_handle.clone();
+                let cfg_path_w = config_path.clone();
+                let gtx = global_scan_tx.clone();
+                let global_gen_w = global_gen.clone();
+                cx.spawn(async move |cx| {
+                    while let Ok(ev) = watcher_rx.recv().await {
+                        match ev {
+                            WatcherEvent::SkillsChanged => {
+                                let ggen = global_gen_w.get().wrapping_add(1);
+                                global_gen_w.set(ggen);
+                                let cfg_snap = rt_w.borrow().current_cfg();
+                                global_skills_channel_send(ggen, cfg_snap, gtx.clone());
+                            }
+                            WatcherEvent::ConfigOrLocaleChanged => {
+                                let (new_cfg, any_ui_changed, cfg_changed) =
+                                    rt_w.borrow_mut().sync_from_disk(false);
+                                if !any_ui_changed {
+                                    continue;
+                                }
+                                let ui_sync = rt_w.borrow().to_ui_sync();
+                                let index_changed = if cfg_changed {
+                                    win32::notify_win32_reload();
+                                    let changed = idx_w.borrow_mut().update_config(new_cfg.clone());
+                                    if changed {
+                                        reconcile_watcher(&watcher_w, &new_cfg, &cfg_path_w);
+                                    }
+                                    changed
+                                } else {
+                                    false
+                                };
+                                if index_changed {
+                                    let ggen = global_gen_w.get().wrapping_add(1);
+                                    global_gen_w.set(ggen);
+                                    global_skills_channel_send(ggen, new_cfg, gtx.clone());
+                                }
+                                if let Some(pw) = prewarmed_w.borrow().as_ref() {
+                                    let handle = pw.window_handle;
+                                    let view = pw.view.clone();
+                                    cx.update(move |cx| {
+                                        let _ = cx.update_window(handle, |_, win, cx| {
+                                            view.update(cx, |v, cx| {
+                                                v.apply_runtime_sync(ui_sync, None, win, cx)
+                                            });
+                                        });
+                                    });
+                                }
+                            }
+                            WatcherEvent::ExternalStateChanged => {
+                                let (st_snap, st_gen, changed) =
+                                    shared_w.reload_if_changed(false);
+                                if !changed {
+                                    continue;
+                                }
+                                let ui_sync = rt_w.borrow().to_ui_sync();
+                                if let Some(pw) = prewarmed_w.borrow().as_ref() {
+                                    let handle = pw.window_handle;
+                                    let view = pw.view.clone();
+                                    cx.update(move |cx| {
+                                        let _ = cx.update_window(handle, |_, win, cx| {
+                                            view.update(cx, |v, cx| {
+                                                v.apply_runtime_sync(
+                                                    ui_sync,
+                                                    Some((st_snap, st_gen)),
+                                                    win,
+                                                    cx,
+                                                )
+                                            });
+                                        });
+                                    });
+                                }
+                            }
+                        }
+                    }
+                })
+                .detach();
+            }
+
+            // Primary Win32 Hotkey / Tray event loop
             cx.spawn(async move |cx| {
                 while let Ok(ev) = rx.recv().await {
                     match ev {
                         Win32Event::Quit => {
-                            let _ = cx.update(|cx| cx.quit());
+                            let shutdown_c = shutdown_app.clone();
+                            cx.update(move |cx| shutdown_c(cx));
                             break;
                         }
                         Win32Event::ReloadIndex => {
-                            let new_cfg = load_or_create_config(&config_path);
-                            let mut borrow = idx.borrow_mut();
-                            borrow.update_config(new_cfg);
-                            borrow.refresh(true);
+                            global_gen.set(global_gen.get().wrapping_add(1));
+                            let (snap, ui_sync, st_snap, st_gen) =
+                                reload_all_state(&idx, &rt, &shared_state, true);
+                            let cfg_snap = rt.borrow().current_cfg();
+                            reconcile_watcher(&watcher_handle, &cfg_snap, &config_path);
+                            if let Some(pw) = prewarmed.borrow().as_ref() {
+                                let handle = pw.window_handle;
+                                let view = pw.view.clone();
+                                cx.update(move |cx| {
+                                    let _ = cx.update_window(handle, |_, win, cx| {
+                                        view.update(cx, |v, cx| {
+                                            v.apply_async_snapshot(snap, cx);
+                                            v.apply_runtime_sync(
+                                                ui_sync,
+                                                Some((st_snap, st_gen)),
+                                                win,
+                                                cx,
+                                            );
+                                        });
+                                    });
+                                });
+                            }
                         }
-                        Win32Event::OpenManualPicker => {
-                            let active = active_popup.clone();
-                            let idx_c = idx.clone();
-                            let cfg_p = config_path.clone();
-                            let vi_c = vi_map.clone();
-                            let saved_cfg = load_or_create_config(&cfg_p);
-                            let saved_prefix = saved_cfg.normalized_prefix();
-                            let saved_use_vi = !saved_cfg.language.eq_ignore_ascii_case("en");
-                            let saved_is_light = saved_cfg.is_light_theme();
-                            let _ = cx.update(move |cx| {
-                                if *active.borrow() {
-                                    return;
+                        Win32Event::OpenManualPicker { t0, t1_send_us } => {
+                            if active_popup.get() {
+                                if !paste_in_flight.load(Ordering::Acquire)
+                                    && let Some(pw) = prewarmed.borrow().as_ref()
+                                {
+                                    let _ = win32::show_and_focus_sync(pw.hwnd);
                                 }
-                                *active.borrow_mut() = true;
-                                let active_done = active.clone();
-                                open_palette_window(
-                                    None,
-                                    saved_prefix,
-                                    idx_c,
-                                    cfg_p,
-                                    vi_c,
-                                    saved_use_vi,
-                                    saved_is_light,
-                                    move |_, win, _| {
-                                        *active_done.borrow_mut() = false;
-                                        win.remove_window();
-                                    },
-                                    cx,
-                                );
+                                continue;
+                            }
+                            if paste_in_flight.load(Ordering::Acquire) {
+                                continue;
+                            }
+                            let t2_ui = perf::elapsed_us(t0);
+                            let prep = cx.update(|cx| {
+                                let pw = prewarmed.borrow().clone()?;
+                                active_popup.set(true);
+                                let sid = session_counter.get().wrapping_add(1);
+                                session_counter.set(sid);
+                                let pgen = project_gen.get().wrapping_add(1);
+                                project_gen.set(pgen);
+
+                                let (saved_cfg, _, cfg_changed) =
+                                    rt.borrow_mut().sync_from_disk(false);
+                                if cfg_changed {
+                                    idx.borrow_mut().update_config(saved_cfg);
+                                }
+                                idx.borrow_mut().set_active_project_dir(None);
+                                let snap = idx.borrow_mut().refresh_snapshot_if_needed(false);
+                                let (st_snap, st_gen, _) = shared_state.reload_if_changed(false);
+                                let ui_sync = rt.borrow().to_ui_sync();
+                                let saved_prefix = ui_sync.invoke_prefix;
+                                let skill_count = snap.skills.len();
+
+                                *pending_session.borrow_mut() = Some(ActiveSession {
+                                    target_hwnd: 0,
+                                    is_manual: true,
+                                    session_id: sid,
+                                    copy_only_fallback: false,
+                                });
+
+                                let res = cx.update_window(pw.window_handle, |_, win, cx| {
+                                    pw.view.update(cx, |v, cx| {
+                                        v.reset_for_open(
+                                            None,
+                                            saved_prefix,
+                                            snap,
+                                            st_snap,
+                                            st_gen,
+                                            ui_sync,
+                                            win,
+                                            cx,
+                                        );
+                                    })
+                                });
+                                if res.is_err() {
+                                    active_popup.set(false);
+                                    *pending_session.borrow_mut() = None;
+                                    return None;
+                                }
+                                let t3_reset = perf::elapsed_us(t0);
+                                Some((pw.hwnd, sid, t3_reset, skill_count))
                             });
+
+                            // AppCell borrow is now FREE so `ShowWindow` triggers synchronous `WM_SHOWWINDOW` draw!
+                            if let Some((hwnd, sid, t3_reset, skill_count)) = prep {
+                                let (dpi, same_dpi) =
+                                    win32::position_centered_hidden(hwnd, 0, 920.0, 580.0);
+                                let t4_pos = perf::elapsed_us(t0);
+                                perf::begin_render_trace(PendingTrace {
+                                    session_id: sid,
+                                    t0,
+                                    t1_win32_send_us: t1_send_us,
+                                    t2_ui_recv_us: t2_ui,
+                                    t3_reset_us: t3_reset,
+                                    t4_pos_us: t4_pos,
+                                    t5_show_focus_us: 0,
+                                    target_dpi: dpi,
+                                    same_dpi: u8::from(same_dpi),
+                                    skill_count,
+                                });
+                                let _ = win32::show_and_focus_sync(hwnd);
+                                perf::record_show_focus_done(sid, perf::elapsed_us(t0));
+                            }
                         }
                         Win32Event::OpenPicker {
                             target_hwnd,
                             detected_prefix,
                             detected_skill,
-                            anchor: _,
+                            window_title,
+                            t0,
+                            t1_send_us,
                         } => {
-                            let active = active_popup.clone();
-                            let idx_c = idx.clone();
-                            let cfg_p = config_path.clone();
-                            let vi_c = vi_map.clone();
-                            let saved_cfg = load_or_create_config(&cfg_p);
-                            let prefix = detected_prefix.unwrap_or_else(|| saved_cfg.normalized_prefix());
-                            let saved_use_vi = !saved_cfg.language.eq_ignore_ascii_case("en");
-                            let saved_is_light = saved_cfg.is_light_theme();
-                            let _ = cx.update(move |cx| {
-                                if *active.borrow() {
-                                    return;
+                            if active_popup.get() {
+                                if !paste_in_flight.load(Ordering::Acquire)
+                                    && let Some(pw) = prewarmed.borrow().as_ref()
+                                {
+                                    let _ = win32::show_and_focus_sync(pw.hwnd);
                                 }
-                                *active.borrow_mut() = true;
-                                let active_done = active.clone();
-                                open_palette_window(
-                                    detected_skill,
-                                    prefix,
-                                    idx_c,
-                                    cfg_p,
-                                    vi_c,
-                                    saved_use_vi,
-                                    saved_is_light,
-                                    move |res, win, _| {
-                                        *active_done.borrow_mut() = false;
-                                        if res.is_some() {
-                                            // Absorb physical Enter key-up while our popup still owns focus.
-                                            win32::wait_for_enter_release();
-                                        }
-                                        win.remove_window();
-                                        if let Some(txt) = res {
-                                            std::thread::spawn(move || {
-                                                paste_text_to_window(
-                                                    target_hwnd,
-                                                    &txt,
-                                                    paste_delay,
-                                                    codex_auto_tab,
-                                                    codex_char_delay,
-                                                    codex_tab_delay,
-                                                );
-                                            });
-                                        }
-                                    },
-                                    cx,
-                                );
+                                continue;
+                            }
+                            if paste_in_flight.load(Ordering::Acquire) {
+                                continue;
+                            }
+                            let t2_ui = perf::elapsed_us(t0);
+                            let prep = cx.update(|cx| {
+                                let pw = prewarmed.borrow().clone()?;
+                                active_popup.set(true);
+                                let sid = session_counter.get().wrapping_add(1);
+                                session_counter.set(sid);
+                                let pgen = project_gen.get().wrapping_add(1);
+                                project_gen.set(pgen);
+
+                                let (saved_cfg, _, cfg_changed) =
+                                    rt.borrow_mut().sync_from_disk(false);
+                                if cfg_changed {
+                                    idx.borrow_mut().update_config(saved_cfg.clone());
+                                }
+
+                                let cached_proj = cached_project_title
+                                    .borrow()
+                                    .as_ref()
+                                    .filter(|c| c.hwnd == target_hwnd && c.title == window_title)
+                                    .map(|c| c.project_dir.clone());
+
+                                let need_bg_proj = match cached_proj {
+                                    Some(dir_opt) => {
+                                        idx.borrow_mut().set_active_project_dir(dir_opt.clone());
+                                        dir_opt.as_deref().is_some_and(|dir| {
+                                            !idx.borrow().has_matching_project_overlay(dir)
+                                        })
+                                    }
+                                    None => {
+                                        idx.borrow_mut().set_active_project_dir(None);
+                                        true
+                                    }
+                                };
+
+                                if need_bg_proj && !window_title.trim().is_empty() {
+                                    let ws_roots = saved_cfg.workspace_roots;
+                                    let title_bg = window_title.clone();
+                                    let ptx = proj_tx.clone();
+                                    std::thread::spawn(move || {
+                                        let dir_opt = win32::resolve_project_dir_from_title(
+                                            &title_bg, &ws_roots,
+                                        );
+                                        let scanned = dir_opt
+                                            .as_deref()
+                                            .map(scan_project_sources_only)
+                                            .unwrap_or_default();
+                                        let _ = ptx.send_blocking((
+                                            pgen,
+                                            target_hwnd,
+                                            title_bg,
+                                            dir_opt,
+                                            scanned,
+                                        ));
+                                    });
+                                }
+
+                                let snap = idx.borrow_mut().refresh_snapshot_if_needed(false);
+                                let (st_snap, st_gen, _) = shared_state.reload_if_changed(false);
+                                let ui_sync = rt.borrow().to_ui_sync();
+                                let prefix = detected_prefix.unwrap_or(ui_sync.invoke_prefix);
+                                let skill_count = snap.skills.len();
+
+                                *pending_session.borrow_mut() = Some(ActiveSession {
+                                    target_hwnd,
+                                    is_manual: false,
+                                    session_id: sid,
+                                    copy_only_fallback: false,
+                                });
+
+                                let res = cx.update_window(pw.window_handle, |_, win, cx| {
+                                    pw.view.update(cx, |v, cx| {
+                                        v.reset_for_open(
+                                            detected_skill,
+                                            prefix,
+                                            snap,
+                                            st_snap,
+                                            st_gen,
+                                            ui_sync,
+                                            win,
+                                            cx,
+                                        );
+                                    })
+                                });
+                                if res.is_err() {
+                                    active_popup.set(false);
+                                    *pending_session.borrow_mut() = None;
+                                    return None;
+                                }
+                                let t3_reset = perf::elapsed_us(t0);
+                                Some((pw.hwnd, sid, t3_reset, skill_count))
                             });
+
+                            if let Some((hwnd, sid, t3_reset, skill_count)) = prep {
+                                let (dpi, same_dpi) = win32::position_centered_hidden(
+                                    hwnd,
+                                    target_hwnd,
+                                    920.0,
+                                    580.0,
+                                );
+                                let t4_pos = perf::elapsed_us(t0);
+                                perf::begin_render_trace(PendingTrace {
+                                    session_id: sid,
+                                    t0,
+                                    t1_win32_send_us: t1_send_us,
+                                    t2_ui_recv_us: t2_ui,
+                                    t3_reset_us: t3_reset,
+                                    t4_pos_us: t4_pos,
+                                    t5_show_focus_us: 0,
+                                    target_dpi: dpi,
+                                    same_dpi: u8::from(same_dpi),
+                                    skill_count,
+                                });
+                                let focused = win32::show_and_focus_sync(hwnd);
+                                perf::record_show_focus_done(sid, perf::elapsed_us(t0));
+                                if !focused
+                                    && let Some(sess) = pending_session.borrow_mut().as_mut()
+                                    && sess.session_id == sid
+                                {
+                                    // UIPI (elevated Admin target) blocked focus -> safe copy-only fallback.
+                                    sess.copy_only_fallback = true;
+                                }
+                            }
                         }
                     }
                 }
@@ -322,10 +1085,58 @@ fn main() {
         });
 }
 
-struct EmptySentinel;
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-impl Render for EmptySentinel {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
+    #[::core::prelude::v1::test]
+    fn should_paste_session_respects_payload_manual_and_uipi_fallback() {
+        let normal = ActiveSession {
+            target_hwnd: 1234,
+            is_manual: false,
+            session_id: 1,
+            copy_only_fallback: false,
+        };
+        assert!(should_paste_session(true, &normal));
+        assert!(!should_paste_session(false, &normal));
+
+        let manual = ActiveSession {
+            is_manual: true,
+            ..normal.clone()
+        };
+        assert!(!should_paste_session(true, &manual));
+
+        let fallback = ActiveSession {
+            copy_only_fallback: true,
+            ..normal
+        };
+        assert!(!should_paste_session(true, &fallback));
+    }
+
+    #[::core::prelude::v1::test]
+    fn pending_session_take_is_idempotent_for_duplicate_completion() {
+        let pending: Rc<RefCell<Option<ActiveSession>>> = Rc::new(RefCell::new(Some(
+            ActiveSession {
+                target_hwnd: 42,
+                is_manual: false,
+                session_id: 7,
+                copy_only_fallback: false,
+            },
+        )));
+
+        let first = pending.borrow_mut().take();
+        let second = pending.borrow_mut().take();
+        assert!(first.is_some());
+        assert!(second.is_none());
+    }
+
+    #[::core::prelude::v1::test]
+    fn paste_flight_guard_clears_flag_on_drop() {
+        let flag = Arc::new(AtomicBool::new(true));
+        {
+            let _guard = PasteFlightGuard(flag.clone());
+            assert!(flag.load(Ordering::Acquire));
+        }
+        assert!(!flag.load(Ordering::Acquire));
     }
 }

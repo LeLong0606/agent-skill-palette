@@ -1,7 +1,7 @@
 <div align="center">
   <img src="assets/app-icon.svg" width="88" height="88" alt="Agent Skill Palette icon" />
   <h1>Agent Skill Palette</h1>
-  <p><strong>Portable Windows command palette to browse, filter, and launch installed AI agent skills &amp; <code>--mode</code> flags</strong></p>
+  <p><strong>Instant, portable Windows command palette to browse, configure, and launch installed AI agent skills (<code>SKILL.md</code>) &amp; <code>--mode</code> flags</strong></p>
   <p>
     <strong>English</strong> · <a href="README.vi.md">Tiếng Việt</a>
   </p>
@@ -15,48 +15,102 @@
 
 ---
 
-## Overview
+## Live Walkthrough & Demo Video
 
-**Agent Skill Palette** is a lightweight, single-file portable Windows launcher built in Rust with `gpui-kit`. It reads the `SKILL.md` skills already installed on your machine for AI coding agents, lets you search and inspect any skill's `--mode` / `--flag` options (if defined), and pastes the exact command straight into your editor or terminal—without modifying a single file inside your skill folders.
+<div align="center">
+  <img src="assets/demo-walkthrough.gif" width="800" alt="Agent Skill Palette interactive walkthrough: Alt+M fuzzy search, flags & enum cycling, smart cursor paste, Light theme, Codex $ mode, and Quick Action Panel" />
+  <p><em>End-to-end flow: press <code>Alt+M</code> → fuzzy search → pick radio modes, checkboxes &amp; <code>←/→</code> enums → auto-paste with smart cursor placement · <a href="https://github.com/LeLong0606/agent-skill-palette/releases/latest">Watch full 1280×760 WebM video in Releases</a></em></p>
+</div>
 
-### UI Showcase
+---
+
+## Why Agent Skill Palette?
+
+If you work with AI coding agents (**Claude Code**, **OpenAI Codex CLI**, **Antigravity**, **Cursor**, **VS Code**), your skill library quickly grows to dozens or hundreds of `SKILL.md` commands—each with its own `--mode`, `--flag`, enum choices, or prefix (`/` vs `$`).
+
+| Without Agent Skill Palette | With Agent Skill Palette (`Alt+M`) |
+|---|---|
+| Memorize exact `/skill-name`, `$skill-name`, and obscure `--flags` across multiple tools | Press **`Alt+M`** in any target window — browse, search, and inspect everything in **&lt; 16–30 ms** |
+| Manually open `SKILL.md` files just to check which options exist or conflict | **Dual-Pane Live Preview** renders descriptions, `argument-hint` flags, radio guardrails, and enum values |
+| Type the full command, then arrow-back carefully to put your prompt before trailing flags | **Smart Cursor** automatically pastes `/skill  --mode` and places your caret right between them |
+| Worry about tools altering your skill folders or corrupting rich clipboards | **100% Read-Only** skill discovery + **RAII Clipboard Guard** preserves non-text/locked clipboards |
+
+---
+
+## Feature Showcase Gallery
+
+> *Screenshots below illustrate sample public skills (`/code-review`, `/deploy-service`, `$sql-optimize`) in a clean demo environment.*
 
 <table>
   <tr>
-    <td align="center">
-      <strong>Linear Obsidian Dark</strong><br/>
-      <img src="assets/ui-preview-dark.svg" alt="Agent Skill Palette Dark UI" width="440" />
+    <td align="center" width="50%">
+      <strong>1. Dual-Pane Obsidian Dark (Fuzzy + Pin + Live Preview)</strong><br/>
+      <img src="assets/screenshot-dark-dual-pane.png" alt="Dual-Pane Obsidian Dark screenshot" width="440" />
     </td>
-    <td align="center">
-      <strong>Argus Porcelain Light (<code>Ctrl+T</code>)</strong><br/>
-      <img src="assets/ui-preview-light.svg" alt="Agent Skill Palette Light UI" width="440" />
+    <td align="center" width="50%">
+      <strong>2. Argus Porcelain Light (<code>Ctrl+T</code>) + <code>VI</code> Overlay (<code>Ctrl+L</code>)</strong><br/>
+      <img src="assets/screenshot-light-theme.png" alt="Argus Porcelain Light screenshot" width="440" />
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <strong>3. Flags Mode: Radio + Checkboxes + <code>←/→</code> Enum + Smart Cursor</strong><br/>
+      <img src="assets/screenshot-flags-enum.png" alt="Flags and inline enum picker screenshot" width="440" />
+    </td>
+    <td align="center" width="50%">
+      <strong>4. Codex <code>$</code> Mode (<code>Ctrl+/</code>) + Quick Action Panel (<code>Ctrl+K</code>)</strong><br/>
+      <img src="assets/screenshot-action-panel-codex.png" alt="Quick Action Panel and Codex prefix screenshot" width="440" />
     </td>
   </tr>
 </table>
 
-### Highlights
+---
 
-- **Dual-Pane Live Preview:** Left pane for fast keyboard-driven scanning; right pane for full unwrapped descriptions, command preview, and supported `--mode` / `--flag` chips.
-- **Dual Themes (`Ctrl+T`):** Instant toggle between **Linear Obsidian Dark** and **Argus Porcelain Light** (persisted in `config.json`) with native Windows 11 DWM rounded corners.
-- **Universal Read-Only Skill Discovery:** Automatically scans standard skill folders under `%USERPROFILE%` (Antigravity, Claude Code, Codex, shared `.agents/skills`, plus any custom folders in `config.json`) and deduplicates by skill name.
-- **Single Portable `.exe`:** Zero runtime dependencies (no Python, Node.js, or Rust needed to run). Automatically creates `config.json` on first launch.
-- **GPU-Accelerated 165Hz+ Fluent 2 UI:** Built on `gpui-kit` (Direct3D 11 / DirectWrite) with virtualized `uniform_list`, dark-slate translucent surfaces, distinct category icons, aligned columns, and unthrottled display-refresh pacing.
-- **Smart Flag Guardrails:**
-  - **Mutually Exclusive Modes:** Radio selection automatically replaces conflicting modes (e.g. `--fast` vs `--hard`).
-  - **Auxiliary Flags:** Multi-select checkboxes (`Space`) combine extra flags cleanly.
-  - **Zero-Flag Skills:** Pressing `Enter` inserts `/skill-name` directly.
-- **Context-Aware Line Peek:** If your prompt line already starts with `/plan ` or `$code-review `, pressing `Alt+M` opens that skill's flags directly.
-- **Bilingual Toggle (`VI` / `EN`):** Instant switching between Vietnamese and English, falling back seamlessly to each skill's own `SKILL.md` description.
-- **System Tray & Autostart:** Right-click the tray icon to toggle **Start with Windows** (`HKCU\...\Run`, no Admin required), reload skills, edit `config.json`, or exit.
+## Quick Start (30 Seconds)
+
+1. Download **`agent-skill-palette.exe`** from the **[Latest Release](https://github.com/LeLong0606/agent-skill-palette/releases/latest)** and place it in a folder such as `D:\Tools\agent-skill-palette\`.
+2. Double-click `agent-skill-palette.exe` to start it in the background. *(If Windows SmartScreen warns about an unsigned binary, click **More info → Run anyway**.)*
+3. Right-click the **System Tray** icon to toggle **Start with Windows** (`HKCU\...\Run`, no Admin required), reload skills, or open `config.json`.
+4. Focus **Orca**, **Windows Terminal**, **VS Code**, or **Cursor**, press **`Alt+M`**, pick a skill/flags, and hit **`Enter`** to insert cleanly into your active prompt.
 
 ---
 
-## Quick Start
+## Key Features & Architecture
 
-1. Download **`agent-skill-palette.exe`** from [GitHub Releases](https://github.com/LeLong0606/agent-skill-palette/releases/latest) and place it in a folder such as `D:\Tools\agent-skill-palette\`.
-2. Double-click `agent-skill-palette.exe` to run in the background. *(If Windows SmartScreen warns about an unsigned binary, click **More info → Run anyway**.)*
-3. Right-click the **System Tray** icon to optionally enable **Start with Windows**.
-4. Focus **Orca**, **Windows Terminal**, **VS Code**, or **Cursor**, press **`Alt+M`**, pick your skill or flags, and press `Enter` to insert.
+- **Instant Pre-Warmed GPU Window (`< 16–30 ms`):** Keeps a single hidden `gpui-kit` popup window ready (`SW_HIDE` + `DWMWA_TRANSITIONS_FORCEDISABLED`) with mixed-DPI 2-step centering (`AdjustWindowRectExForDpi`) and automatic blur (`WA_INACTIVE`) dismissal—no per-launch window recreation stutter.
+- **Zero-I/O Hot Path & Live `ReadDirectoryChangesW` Watcher:** Caches skill snapshots, `config.json`, `state.json`, and `vi-map.json` by `(mtime, len)` in RAM while a native Win32 background watcher (0% idle CPU) updates changes in real time.
+- **165Hz+ Render Cache & Word-Boundary Fuzzy Search:** Pure-Rust ASCII fast-path / Unicode `fuzzy_score`, local `state.json` frecency ranking, `Ctrl+P` pinned favorites, `@agent` filter (`@claude`, `@codex`, `@project`), and custom `aliases`.
+- **Open Agent Skills 2026 & Project Discovery:** Parses multiline YAML (`>` / `|`), `user-invocable`, `allowed-tools`, and `argument-hint`; attributes sources (`Project`, `Claude`, `Codex`, `Antigravity`); and safely scans repo-local skills matched from window titles or `workspace_roots`.
+- **Smart Flag Guardrails & Smart Cursor Placement:**
+  - **Radio Modes** (`[--strict|--quick]`): choosing one replaces conflicting options.
+  - **Auxiliary Checkboxes** (`[--security]`): multi-select with `Space`.
+  - **Inline Enum Cycling** (`[--format json|yaml|md]`): cycle choices right inside the row with `←` / `→` (or `Ctrl+←/→`).
+  - **Smart Cursor:** inserts `/code-review  --strict --security` and automatically sends `VK_LEFT` steps so your cursor sits right after `/code-review ` ready for your prompt.
+- **Safety & Clipboard Hygiene:**
+  - **100% Read-Only:** Never touches a single byte inside your skill folders; rejects symlinks, UNC paths (`\\...` / `//...`), and oversized files (`> 512 KB`).
+  - **RAII Clipboard Protection:** Preserves images, file drops (`CF_HDROP`), rich text, and busy/locked clipboards by falling back cleanly to `SendInput` Unicode typing—never wiping user clipboard contents on contention.
+  - **Foreground Verification:** Confirms `IsWindow` + `GetForegroundWindow() == target_hwnd` right before pasting; safely falls back to clipboard copy on UIPI-elevated (Administrator) windows.
+
+---
+
+## How `SKILL.md` & `--mode` Flags Work
+
+Agent Skill Palette reads any valid `SKILL.md` frontmatter automatically—even with zero custom configuration:
+
+```markdown
+---
+name: code-review
+description: Review staged diffs for correctness, races, and security issues.
+category: workflow
+argument-hint: "[--strict|--quick] [--security] [--format json|yaml|md]"
+allowed-tools: [Read, Grep, Git]
+---
+```
+
+- `[--strict|--quick]` → rendered as mutually exclusive **Radio** modes (`PRIMARY MODE · Pick 1`).
+- `[--security]` → rendered as a toggleable **Checkbox** (`EXTRA OPTIONS · Space multi-select`).
+- `[--format json|yaml|md]` → rendered with inline `◀ json ▶` **Enum** cycling via `←` / `→`.
+- Any flags also accept markdown description tables/bullets in the `SKILL.md` body.
 
 ---
 
@@ -64,82 +118,115 @@
 
 | Key | Action |
 |---|---|
-| `Alt+M` | Open Skill Palette when a target process is focused |
-| Type text | Filter skills, descriptions, or `--flags` in real time |
+| `Alt+M` | Reveal Skill Palette when a target process is focused |
+| Type text | Fuzzy-search skills, `@agent` (`@claude`, `@codex`, `@project`), aliases, descriptions, or `--flags` |
+| `Ctrl+K` | Open Quick Action Panel (Insert, Quick Insert, Copy, Open `SKILL.md`, Explorer, Pin) |
+| `Ctrl+P` | Pin / Unpin highlighted skill to top of list |
+| `Ctrl+Shift+C` | Copy command to clipboard without pasting |
+| `Ctrl+O` | Open `SKILL.md` in default editor |
+| `←` / `→` | Cycle enum values (`--format json\|yaml\|md`) or use `Ctrl+←/→` while filtering |
 | `↑` / `↓` / `PgUp` / `PgDn` / `Ctrl+Home` / `Ctrl+End` | Navigate list cursor |
-| `Tab` / `Shift+Tab` | Cycle category tabs forward / backward (in Skill Picker view) |
+| `Tab` / `Shift+Tab` | Cycle category tabs forward / backward |
 | `Space` | Toggle checkbox / radio flag (in Flags view) |
-| `Enter` / `Ctrl+Enter` | Open skill flags / Quick-insert skill immediately skipping flags |
+| `Enter` / `Ctrl+Enter` | Open skill flags / Quick-insert immediately skipping flags |
 | `Backspace` / `Alt+←` | Return to Skill Picker (from Flags view) |
-| `Ctrl+T` | Toggle & save theme (`Dark` ↔ `Light`) |
+| `Ctrl+T` | Toggle & save theme (`Linear Obsidian Dark` ↔ `Argus Porcelain Light`) |
 | `Ctrl+/` | Toggle & save invocation prefix (`/` Slash ↔ `$` Codex) |
-| `Ctrl+L` | Toggle & save language (`VI` ↔ `EN`) |
-| `Ctrl+,` | Open `config.json` in default editor |
-| `F5` | Reload `config.json` and re-scan skill directories |
-| `Esc` | Clear search query (1st press) or dismiss palette (2nd press / empty) |
+| `Ctrl+L` | Toggle & save UI language (`VI` ↔ `EN`) |
+| `Ctrl+,` | Open `config.json` and dismiss palette |
+| `F5` | Force-reload `config.json`, `vi-map.json`, and skill directories |
+| `Esc` | Clear search query (1st press) or hide palette (2nd press / empty) |
 
 ---
 
-## Configuration
+## Skill Discovery Order & Configuration
 
-On first launch, `config.json` is created beside the executable (or in `%APPDATA%\agent-skill-palette\config.json` if the app folder is read-only).
+On first launch, `config.json` is created beside `agent-skill-palette.exe` (or in `%APPDATA%\agent-skill-palette\config.json` if the app directory is read-only). Pin/frecency state is stored separately in `state.json`.
 
-### Skill Discovery Order
+1. **Active Project Root** (resolved from focused window title or `workspace_roots`, skipping `%USERPROFILE%`):
+   - `<project>\.claude\skills`, `<project>\.agents\skills`, `<project>\.codex\skills`
+2. `extra_skill_dirs` in `config.json`
+3. `%USERPROFILE%\.gemini\antigravity-cli\skills` and `%USERPROFILE%\.gemini\config\skills`
+4. `%USERPROFILE%\.claude\skills`
+5. `%USERPROFILE%\.codex\skills` and `%USERPROFILE%\.agents\skills`
 
-1. `extra_skill_dirs` in `config.json`
-2. `%USERPROFILE%\.gemini\antigravity-cli\skills` and `%USERPROFILE%\.gemini\config\skills`
-3. `%USERPROFILE%\.claude\skills`
-4. `%USERPROFILE%\.codex\skills` and `%USERPROFILE%\.agents\skills`
+### Complete Annotated `config.json` Defaults
 
-### Useful Options
+```json
+{
+  "hotkey": "Alt+M",
+  "invoke_prefix": "/",
+  "target_processes": [
+    "Orca.exe",
+    "WindowsTerminal.exe",
+    "Code.exe",
+    "Cursor.exe"
+  ],
+  "extra_skill_dirs": [],
+  "workspace_roots": [],
+  "peek_exclude_processes": [],
+  "filter_mode": "all",
+  "skill_prefixes": [],
+  "language": "vi",
+  "theme": "dark",
+  "show_non_invocable": false,
+  "track_frecency": true,
+  "include": [],
+  "exclude": [],
+  "aliases": {},
+  "auto_peek_line": false,
+  "cursor_between_skill_and_flags": true,
+  "paste_delay_ms": 40,
+  "codex_auto_tab": false,
+  "codex_char_delay_ms": 18,
+  "codex_tab_delay_ms": 120
+}
+```
 
-- **Change Global Hotkey:** Set `"hotkey": "Alt+Shift+M"` or `"Ctrl+Alt+M"` in `config.json` and restart.
-- **Target Apps:** Defaults to `["Orca.exe", "WindowsTerminal.exe", "Code.exe", "Cursor.exe"]`—add or remove any `.exe` name as needed.
-- **Prefix Filter:** Leave `"skill_prefixes": []` (default) to show every installed `SKILL.md`, or restrict to specific prefixes (e.g. `["my-"]`).
-- **Custom Translations:** Place an optional `vi-map.json` beside `config.json` to add or override Vietnamese descriptions.
+- **Custom `aliases`:** e.g. `{"ship": "/git-release --dry-run"}` lets you type `ship` to launch snippets immediately.
+- **Line-Peek (`auto_peek_line`):** `false` by default for fastest open and zero terminal `Ctrl+C` (`SIGINT`) risk; set `true` to opt in and list terminal hosts in `"peek_exclude_processes"`.
+- **Optional `vi-map.json`:** Place a JSON file beside `config.json` (`{"skills": {...}, "flags": {...}, "skill_flags": {...}, "categories": {...}}`) to customize Vietnamese or domain-specific descriptions without touching `SKILL.md`.
+- **Latency Diagnostics:** Launch with `--perf-log` or `PALETTE_PERF_LOG=1` to write numeric `t0..t6` microsecond launch traces under `%LOCALAPPDATA%\agent-skill-palette\perf\` on clean exit.
+
+---
+
+## FAQ & Troubleshooting
+
+- **Windows SmartScreen says "Windows protected your PC"?** The portable `.exe` is unsigned. Click **More info → Run anyway**, or build directly from source with Cargo.
+- **`Alt+M` does nothing in my editor?** Check that the target app's executable filename is listed in `"target_processes"` inside `config.json`, or hover the System Tray icon to see if another app claimed `Alt+M` (change `"hotkey"` to `"Alt+Shift+M"` or `"Ctrl+Alt+M"` and reload).
+- **Selected command copied instead of pasted into an Admin terminal?** Windows UIPI prevents non-elevated processes from injecting `SendInput` into elevated Administrator windows. The palette detects this safely and copies the command to your clipboard—just press `Ctrl+V`.
 
 ---
 
 ## Building from Source
 
-### Prerequisites
-
-- Windows 10 or Windows 11 (x86_64)
-- **Rust `>= 1.101.0`** (MSVC toolchain) + Visual Studio C++ Build Tools (required by `gpui-kit` and `winresource`)
+- Windows 10 or Windows 11 (`x86_64`)
+- **Rust `>= 1.101.0`** (`x86_64-pc-windows-msvc`) + Visual Studio C++ Build Tools
 
 ```powershell
-# Run automated unit tests
 cargo test
-
-# Run linter
-cargo clippy --all-targets
-
-# Build portable release binary
+cargo clippy --all-targets -- -D warnings
 cargo build --release
 ```
 
-The compiled executable is written to `target\release\agent-skill-palette.exe`. To preview the UI standalone without starting the tray daemon:
+Useful standalone CLI flags:
 
 ```powershell
-.\target\release\agent-skill-palette.exe --test-popup
+.\target\release\agent-skill-palette.exe --check       # Print config paths, detected agents & indexed skill count
+.\target\release\agent-skill-palette.exe --test-popup  # Open a standalone preview popup without starting tray daemon
+.\target\release\agent-skill-palette.exe --perf-log    # Record numeric t0..t6 launch latency CSV on exit
 ```
 
 ---
 
 ## License (Noncommercial Only)
 
-This repository is licensed under the **[PolyForm Noncommercial License 1.0.0](LICENSE)** (`PolyForm-Noncommercial-1.0.0`).
+Licensed under the **[PolyForm Noncommercial License 1.0.0](LICENSE)** (`PolyForm-Noncommercial-1.0.0`).
 
 | Activity | Permitted? | Notes |
 |---|---|---|
 | Download, run, and use for personal, study, or hobby workflows | Yes | Free of charge |
 | Read, fork, and modify the source code for noncommercial purposes | Yes | Must keep `LICENSE` and `Required Notice:` intact |
 | Sell, resell, bundle into a paid product, or rebrand/rewrite to sell commercially | **No** | Strictly prohibited without a separate written commercial license from the author |
-
-See the full legal text in [LICENSE](LICENSE). For commercial licensing inquiries, contact **Lê Long** via GitHub ([@LeLong0606](https://github.com/LeLong0606)).
-
----
-
-## Author
 
 Created and maintained by **Lê Long** ([@LeLong0606](https://github.com/LeLong0606)).

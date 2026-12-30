@@ -1,4 +1,4 @@
-//! Windows 11 Fluent Design 2 color tokens and surface hierarchy for Orca AK Mode Picker.
+//! Windows 11 Fluent Design 2 color tokens and surface hierarchy for Agent Skill Palette.
 //! Keeps styling lightweight and YAGNI without replacing gpui-kit's internal theme globals.
 
 use gpui_kit::{Rgba, rgba};

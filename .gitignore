@@ -1,5 +1,8 @@
 /target
+/plans
 config.json
+state.json
 vi-map.json
 *.exe
 *.pdb
+*.webm
