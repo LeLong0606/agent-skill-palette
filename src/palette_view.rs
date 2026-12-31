@@ -52,7 +52,7 @@ pub struct InsertPayload {
 pub struct UiSyncConfig {
     pub vi_map: Arc<ViLocaleMap>,
     pub vi_map_gen: u64,
-    pub aliases: HashMap<String, String>,
+    pub aliases: Arc<HashMap<String, String>>,
     pub aliases_gen: u64,
     pub track_frecency: bool,
     pub invoke_prefix: char,
@@ -61,7 +61,7 @@ pub struct UiSyncConfig {
     pub cursor_between_skill_and_flags: bool,
 }
 
-pub type ReloadSnapshot = (Arc<IndexedSnapshot>, UiSyncConfig, StateStore, u64);
+pub type ReloadSnapshot = (Arc<IndexedSnapshot>, UiSyncConfig, Arc<StateStore>, u64);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct EntriesCacheKey {
@@ -84,6 +84,8 @@ struct RenderFilterCache {
     entries: Rc<Vec<DisplayEntry>>,
     tabs_key: Option<(u64, u64, bool)>,
     tabs: Rc<Vec<(CategoryFilter, String, usize)>>,
+    flags_key: Option<(String, String, u64, u64, bool)>,
+    flags: Rc<Vec<FlagOption>>,
 }
 
 type DoneCallback = Rc<dyn Fn(Option<InsertPayload>, &mut Window, &mut App)>;
@@ -96,10 +98,10 @@ pub struct PaletteView {
     snapshot: Arc<IndexedSnapshot>,
     config_path: PathBuf,
     shared_state: SharedStateStore,
-    state_snapshot: StateStore,
+    state_snapshot: Arc<StateStore>,
     state_gen: u64,
     track_frecency: bool,
-    aliases: HashMap<String, String>,
+    aliases: Arc<HashMap<String, String>>,
     aliases_gen: u64,
     vi_map: Arc<ViLocaleMap>,
     vi_map_gen: u64,
@@ -184,7 +186,7 @@ fn compact_category_tabs(
 
     for (cat, count) in cat_vec.into_iter().take(remaining) {
         let label = if use_vi {
-            vi_map.translate_category(&cat)
+            vi_map.translate_category(&cat).into_owned()
         } else {
             cat.clone()
         };
@@ -352,7 +354,7 @@ fn rank_display_entries(
         }
     }
 
-    let mut skill_scored: Vec<(bool, i64, usize)> = Vec::new();
+    let mut skill_scored: Vec<(bool, i64, usize)> = Vec::with_capacity(skills.len());
     for (idx, s) in skills.iter().enumerate() {
         let cat_ok = match category_filter {
             CategoryFilter::All => true,
@@ -375,12 +377,11 @@ fn rank_display_entries(
             }
         }
 
-        let frec = if track_frecency {
-            state_snapshot.frecency_score(&s.name, now_secs)
+        let (pinned, frec) = if track_frecency {
+            state_snapshot.usage_summary(&s.name, now_secs)
         } else {
-            0
+            (state_snapshot.is_pinned(&s.name), 0)
         };
-        let pinned = state_snapshot.is_pinned(&s.name);
 
         if text_query.is_empty() {
             skill_scored.push((pinned, frec, idx));
@@ -495,7 +496,7 @@ impl PaletteView {
         config_path: PathBuf,
         shared_state: SharedStateStore,
         track_frecency: bool,
-        aliases: HashMap<String, String>,
+        aliases: Arc<HashMap<String, String>>,
         aliases_gen: u64,
         vi_map: Arc<ViLocaleMap>,
         vi_map_gen: u64,
@@ -516,7 +517,9 @@ impl PaletteView {
 
         let current_skill = initial_skill
             .as_deref()
-            .and_then(|name| snapshot.skills.iter().find(|s| s.name == name).cloned());
+            .and_then(|name| snapshot.skills.iter().find(|s| s.name == name))
+            .filter(|s| !s.flags.is_empty())
+            .cloned();
 
         let include_skill_prefix = current_skill.is_none();
         let mode = if current_skill.is_some() {
@@ -600,6 +603,7 @@ impl PaletteView {
         let mut cache = self.filter_cache.borrow_mut();
         cache.entries_key = None;
         cache.tabs_key = None;
+        cache.flags_key = None;
     }
 
     /// Reset entire view cleanly before `ShowWindow(SW_SHOW)` so `WM_SHOWWINDOW` never flashes stale state.
@@ -609,7 +613,7 @@ impl PaletteView {
         initial_skill: Option<String>,
         invoke_prefix: char,
         snapshot: Arc<IndexedSnapshot>,
-        state_snapshot: StateStore,
+        state_snapshot: Arc<StateStore>,
         state_gen: u64,
         ui_cfg: UiSyncConfig,
         window: &mut Window,
@@ -647,7 +651,9 @@ impl PaletteView {
 
         self.current_skill = initial_skill
             .as_deref()
-            .and_then(|name| self.snapshot.skills.iter().find(|s| s.name == name).cloned());
+            .and_then(|name| self.snapshot.skills.iter().find(|s| s.name == name))
+            .filter(|s| !s.flags.is_empty())
+            .cloned();
         self.include_skill_prefix = self.current_skill.is_none();
         self.mode = if self.current_skill.is_some() {
             PaletteMode::Flags
@@ -686,7 +692,9 @@ impl PaletteView {
                 .iter()
                 .find(|s| s.name == cur.name)
                 .cloned();
-            if self.mode == PaletteMode::Flags && self.current_skill.is_none() {
+            if self.mode == PaletteMode::Flags
+                && self.current_skill.as_ref().is_none_or(|s| s.flags.is_empty())
+            {
                 self.mode = PaletteMode::Skills;
                 self.include_skill_prefix = true;
                 self.selected_flags.clear();
@@ -700,6 +708,7 @@ impl PaletteView {
                 matches!(e, DisplayEntry::Skill(i) if self.snapshot.skills[*i].name == name)
             }) {
                 self.cursor_idx = new_idx;
+                self.scroll_cursor_into_view(cx);
             } else {
                 self.cursor_idx = 0;
             }
@@ -710,7 +719,7 @@ impl PaletteView {
     pub fn apply_runtime_sync(
         &mut self,
         ui_cfg: UiSyncConfig,
-        state_snap: Option<(StateStore, u64)>,
+        state_snap: Option<(Arc<StateStore>, u64)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -769,13 +778,13 @@ impl PaletteView {
             None,
             cx,
         );
-        crate::config::save_theme(&self.config_path, self.is_light);
+        crate::config::save_theme_async(self.config_path.clone(), self.is_light);
         cx.notify();
     }
 
     fn toggle_language(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.use_vi = !self.use_vi;
-        crate::config::save_language(&self.config_path, self.use_vi);
+        crate::config::save_language_async(self.config_path.clone(), self.use_vi);
         let placeholder = UiStrings::for_lang(self.use_vi).search_placeholder;
         self.input_state
             .update(cx, |st, cx| st.set_placeholder(placeholder, window, cx));
@@ -803,13 +812,28 @@ impl PaletteView {
         tabs
     }
 
-    fn filtered_flags(&self, cx: &App) -> Vec<FlagOption> {
+    fn filtered_flags_rc(&self, cx: &App) -> Rc<Vec<FlagOption>> {
         let Some(skill) = &self.current_skill else {
-            return Vec::new();
+            return Rc::new(Vec::new());
         };
         let q = self.query(cx);
         let skill_name = skill.name.as_str();
-        skill
+        let snap_gen = self.snapshot.generation;
+        let vi_gen = self.vi_map_gen;
+        let use_vi = self.use_vi;
+
+        let mut cache = self.filter_cache.borrow_mut();
+        if let Some(ref k) = cache.flags_key
+            && k.0 == skill_name
+            && k.1 == q
+            && k.2 == snap_gen
+            && k.3 == vi_gen
+            && k.4 == use_vi
+        {
+            return Rc::clone(&cache.flags);
+        }
+
+        let filtered: Vec<FlagOption> = skill
             .flags
             .iter()
             .filter(|f| {
@@ -818,7 +842,7 @@ impl PaletteView {
                 }
                 let vi_desc = self
                     .vi_map
-                    .flag_description(skill_name, &f.flag, &f.description, self.use_vi)
+                    .flag_description(skill_name, &f.flag, &f.description, use_vi)
                     .to_lowercase();
                 f.flag.to_lowercase().contains(&q)
                     || f.description.to_lowercase().contains(&q)
@@ -826,7 +850,11 @@ impl PaletteView {
                     || f.choices.iter().any(|c| c.to_lowercase().contains(&q))
             })
             .cloned()
-            .collect()
+            .collect();
+        let rc = Rc::new(filtered);
+        cache.flags_key = Some((skill.name.clone(), q, snap_gen, vi_gen, use_vi));
+        cache.flags = Rc::clone(&rc);
+        rc
     }
 
     fn filtered_display_entries_rc(&self, cx: &App) -> Rc<Vec<DisplayEntry>> {
@@ -933,7 +961,7 @@ impl PaletteView {
                 .scroll_to_item(self.cursor_idx, ScrollStrategy::Nearest);
             return;
         }
-        let flags = self.filtered_flags(cx);
+        let flags = self.filtered_flags_rc(cx);
         let mut child_idx = 0usize;
         let mut last_was_group: Option<bool> = None;
         for (idx, opt) in flags.iter().enumerate() {
@@ -1062,7 +1090,7 @@ impl PaletteView {
             };
         };
 
-        let filtered = self.filtered_flags(cx);
+        let filtered = self.filtered_flags_rc(cx);
         let idx = self.clamped_cursor(filtered.len());
         format_flag_insert_string(
             self.invoke_prefix,
@@ -1207,7 +1235,7 @@ impl PaletteView {
 
     fn move_cursor(&mut self, delta: isize, cx: &mut Context<Self>) {
         let total = match self.mode {
-            PaletteMode::Flags => self.filtered_flags(cx).len(),
+            PaletteMode::Flags => self.filtered_flags_rc(cx).len(),
             PaletteMode::Skills => self.filtered_display_entries_rc(cx).len(),
         };
         if total == 0 {
@@ -1222,7 +1250,7 @@ impl PaletteView {
 
     fn jump_cursor(&mut self, to_end: bool, cx: &mut Context<Self>) {
         let total = match self.mode {
-            PaletteMode::Flags => self.filtered_flags(cx).len(),
+            PaletteMode::Flags => self.filtered_flags_rc(cx).len(),
             PaletteMode::Skills => self.filtered_display_entries_rc(cx).len(),
         };
         if total == 0 {
@@ -1268,7 +1296,7 @@ impl PaletteView {
                     self.show_actions = false;
                     cx.notify();
                 }
-                "k" if mods.control => {
+                "k" if mods.control && !mods.alt => {
                     self.show_actions = false;
                     cx.notify();
                 }
@@ -1293,24 +1321,24 @@ impl PaletteView {
                 cx.stop_propagation();
                 self.finish(None, window, cx);
             }
-            "k" if mods.control => {
+            "k" if mods.control && !mods.alt => {
                 cx.stop_propagation();
                 self.show_actions = true;
                 self.action_cursor = 0;
                 cx.notify();
             }
-            "c" if mods.control && mods.shift => {
+            "c" if mods.control && mods.shift && !mods.alt => {
                 cx.stop_propagation();
                 self.copy_only_current(window, cx);
             }
-            "o" if mods.control => {
+            "o" if mods.control && !mods.alt => {
                 cx.stop_propagation();
                 if let Some(sk) = self.active_skill_entry(cx) {
                     (self.on_open_config)(&sk.source_path);
                     self.finish(None, window, cx);
                 }
             }
-            "p" if mods.control => {
+            "p" if mods.control && !mods.alt => {
                 cx.stop_propagation();
                 self.toggle_pin_current(cx);
             }
@@ -1350,11 +1378,11 @@ impl PaletteView {
                 cx.stop_propagation();
                 self.move_cursor(6, cx);
             }
-            "home" if mods.control => {
+            "home" if mods.control && !mods.alt => {
                 cx.stop_propagation();
                 self.jump_cursor(false, cx);
             }
-            "end" if mods.control => {
+            "end" if mods.control && !mods.alt => {
                 cx.stop_propagation();
                 self.jump_cursor(true, cx);
             }
@@ -1371,7 +1399,7 @@ impl PaletteView {
                     && !mods.alt
                     && (mods.control || self.query(cx).is_empty()) =>
             {
-                let flags = self.filtered_flags(cx);
+                let flags = self.filtered_flags_rc(cx);
                 let idx = self.clamped_cursor(flags.len());
                 if let Some(opt) = flags.get(idx)
                     && self.cycle_flag_choice(opt, -1)
@@ -1385,7 +1413,7 @@ impl PaletteView {
                     && !mods.alt
                     && (mods.control || self.query(cx).is_empty()) =>
             {
-                let flags = self.filtered_flags(cx);
+                let flags = self.filtered_flags_rc(cx);
                 let idx = self.clamped_cursor(flags.len());
                 if let Some(opt) = flags.get(idx)
                     && self.cycle_flag_choice(opt, 1)
@@ -1396,7 +1424,7 @@ impl PaletteView {
             }
             "space" if self.mode == PaletteMode::Flags => {
                 cx.stop_propagation();
-                let flags = self.filtered_flags(cx);
+                let flags = self.filtered_flags_rc(cx);
                 let idx = self.clamped_cursor(flags.len());
                 if let Some(opt) = flags.get(idx) {
                     self.toggle_flag(opt);
@@ -1409,21 +1437,24 @@ impl PaletteView {
                     self.go_back_to_skills(window, cx);
                 }
             }
-            "/" if mods.control => {
+            "/" if mods.control && !mods.alt => {
                 cx.stop_propagation();
                 self.invoke_prefix = if self.invoke_prefix == '/' { '$' } else { '/' };
-                crate::config::save_invoke_prefix(&self.config_path, self.invoke_prefix);
+                crate::config::save_invoke_prefix_async(
+                    self.config_path.clone(),
+                    self.invoke_prefix,
+                );
                 cx.notify();
             }
-            "l" if mods.control => {
+            "l" if mods.control && !mods.alt => {
                 cx.stop_propagation();
                 self.toggle_language(window, cx);
             }
-            "t" if mods.control => {
+            "t" if mods.control && !mods.alt => {
                 cx.stop_propagation();
                 self.toggle_theme(cx);
             }
-            "," if mods.control => {
+            "," if mods.control && !mods.alt => {
                 cx.stop_propagation();
                 (self.on_open_config)(&self.config_path);
                 self.finish(None, window, cx);
@@ -1467,7 +1498,9 @@ impl PaletteView {
                         .cloned();
                 }
                 self.invalidate_render_cache();
-                if self.mode == PaletteMode::Flags && self.current_skill.is_none() {
+                if self.mode == PaletteMode::Flags
+                    && self.current_skill.as_ref().is_none_or(|s| s.flags.is_empty())
+                {
                     self.go_back_to_skills(window, cx);
                     return;
                 }
@@ -1623,7 +1656,7 @@ impl Render for PaletteView {
                 .as_ref()
                 .map(|s| s.name.clone())
                 .unwrap_or_default();
-            let flags = self.filtered_flags(cx);
+            let flags = self.filtered_flags_rc(cx);
             let total = flags.len();
             let active_idx = if total > 0 {
                 self.cursor_idx.min(total - 1)
@@ -1762,12 +1795,10 @@ impl Render for PaletteView {
                     })
                     .child(tag_label);
 
-                let desc = self.vi_map.flag_description(
-                    &skill_name,
-                    &opt.flag,
-                    &opt.description,
-                    self.use_vi,
-                );
+                let desc = self
+                    .vi_map
+                    .flag_description(&skill_name, &opt.flag, &opt.description, self.use_vi)
+                    .into_owned();
 
                 let opt_clone = opt.clone();
                 list_col = list_col.child(
@@ -1834,12 +1865,10 @@ impl Render for PaletteView {
             let active_flag = flags.get(active_idx).cloned();
             let flag_preview_panel: AnyElement = if let Some(opt) = active_flag {
                 let is_group = opt.group_id.is_some();
-                let desc = self.vi_map.flag_description(
-                    &skill_name,
-                    &opt.flag,
-                    &opt.description,
-                    self.use_vi,
-                );
+                let desc = self
+                    .vi_map
+                    .flag_description(&skill_name, &opt.flag, &opt.description, self.use_vi)
+                    .into_owned();
                 let kind_label = if is_group {
                     ui.section_primary_mode
                 } else {
@@ -2168,18 +2197,15 @@ impl Render for PaletteView {
                                     } else {
                                         rgba(0)
                                     };
-                                    let cat_label = if this.use_vi {
-                                        this.vi_map.translate_category(&sk.category)
-                                    } else {
-                                        sk.category.clone()
-                                    };
                                     let (cat_icon, cat_tint) = category_visual(&sk.category);
                                     let has_flags = !sk.flags.is_empty();
                                     let is_pinned = this.state_snapshot.is_pinned(&sk.name);
                                     let right_pill = if has_flags {
                                         format!("{} {}", sk.flags.len(), ui.modes_suffix)
+                                    } else if this.use_vi {
+                                        this.vi_map.translate_category(&sk.category).into_owned()
                                     } else {
-                                        cat_label
+                                        sk.category.clone()
                                     };
                                     let clicked_skill_idx = *skill_idx;
 
@@ -2377,9 +2403,10 @@ impl Render for PaletteView {
                     } else {
                         sk.category.clone()
                     };
-                    let full_desc =
-                        self.vi_map
-                            .skill_description(&sk.name, &sk.description, self.use_vi);
+                    let full_desc = self
+                        .vi_map
+                        .skill_description(&sk.name, &sk.description, self.use_vi)
+                        .into_owned();
                     let cmd_text = format!("{}{}", self.invoke_prefix, sk.name);
 
                     let mut top_section = v_flex()
@@ -2826,8 +2853,8 @@ impl Render for PaletteView {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.invoke_prefix =
                                     if this.invoke_prefix == '/' { '$' } else { '/' };
-                                crate::config::save_invoke_prefix(
-                                    &this.config_path,
+                                crate::config::save_invoke_prefix_async(
+                                    this.config_path.clone(),
                                     this.invoke_prefix,
                                 );
                                 cx.notify();
@@ -2940,7 +2967,7 @@ impl Render for PaletteView {
 }
 
 fn this_cat_label(vi_map: &ViLocaleMap, cat: &str) -> String {
-    vi_map.translate_category(cat)
+    vi_map.translate_category(cat).into_owned()
 }
 
 #[cfg(test)]

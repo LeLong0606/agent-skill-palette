@@ -14,9 +14,32 @@ use windows_sys::Win32::Storage::FileSystem::{
     MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
 };
 
+pub const CURRENT_CONFIG_VERSION: u32 = 2;
+
+pub fn default_peek_exclude_processes() -> Vec<String> {
+    vec![
+        "WindowsTerminal.exe".to_string(),
+        "Orca.exe".to_string(),
+        "Code.exe".to_string(),
+        "Cursor.exe".to_string(),
+        "conhost.exe".to_string(),
+        "pwsh.exe".to_string(),
+        "powershell.exe".to_string(),
+        "cmd.exe".to_string(),
+        "alacritty.exe".to_string(),
+        "wezterm-gui.exe".to_string(),
+    ]
+}
+
+fn default_missing_config_version() -> u32 {
+    0
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
+    #[serde(default = "default_missing_config_version")]
+    pub config_version: u32,
     pub hotkey: String,
     pub invoke_prefix: String,
     pub target_processes: Vec<String>,
@@ -43,6 +66,7 @@ pub struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
+            config_version: CURRENT_CONFIG_VERSION,
             hotkey: "Alt+M".to_string(),
             invoke_prefix: "/".to_string(),
             target_processes: vec![
@@ -53,7 +77,7 @@ impl Default for AppConfig {
             ],
             extra_skill_dirs: Vec::new(),
             workspace_roots: Vec::new(),
-            peek_exclude_processes: Vec::new(),
+            peek_exclude_processes: default_peek_exclude_processes(),
             filter_mode: "all".to_string(),
             skill_prefixes: Vec::new(),
             language: "vi".to_string(),
@@ -111,7 +135,7 @@ pub struct IndexConfigKey {
 
 pub type FileStamp = (u128, u64);
 type SelfWritePair = (Option<FileStamp>, Option<FileStamp>);
-type SharedStateInner = (PathBuf, Option<FileStamp>, StateStore);
+type SharedStateInner = (PathBuf, Option<FileStamp>, Arc<StateStore>, bool);
 
 pub fn file_stamp(path: &Path) -> Option<FileStamp> {
     let meta = fs::metadata(path).ok()?;
@@ -157,16 +181,45 @@ fn is_dir_writable(dir: &Path) -> bool {
     }
 }
 
-pub fn try_load_config(path: &Path) -> Option<AppConfig> {
+/// Migrate legacy v0.1.0..v0.3.1 configs (`config_version < CURRENT_CONFIG_VERSION`) so upgrades
+/// never leave `auto_peek_line: true` active without terminal host exclusions.
+pub fn migrate_legacy_config(cfg: &mut AppConfig) -> bool {
+    if cfg.config_version < CURRENT_CONFIG_VERSION {
+        cfg.auto_peek_line = false;
+        if cfg.peek_exclude_processes.is_empty() {
+            cfg.peek_exclude_processes = default_peek_exclude_processes();
+        }
+        cfg.config_version = CURRENT_CONFIG_VERSION;
+        true
+    } else {
+        false
+    }
+}
+
+fn parse_raw_config(path: &Path) -> Option<AppConfig> {
     let raw = fs::read_to_string(path).ok()?;
     let cleaned = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
     serde_json::from_str::<AppConfig>(cleaned).ok()
 }
 
+pub fn try_load_config(path: &Path) -> Option<AppConfig> {
+    let mut cfg = parse_raw_config(path)?;
+    migrate_legacy_config(&mut cfg);
+    Some(cfg)
+}
+
 pub fn load_or_create_config(path: &Path) -> AppConfig {
     if path.is_file() {
         // Never overwrite an existing config.json if reading or JSON parsing fails.
-        return try_load_config(path).unwrap_or_default();
+        let Some(mut cfg) = parse_raw_config(path) else {
+            return AppConfig::default();
+        };
+        if migrate_legacy_config(&mut cfg)
+            && let Ok(pretty) = serde_json::to_string_pretty(&cfg)
+        {
+            atomic_write_string(path, &format!("{pretty}\n"), false);
+        }
+        return cfg;
     }
 
     let cfg = AppConfig::default();
@@ -247,7 +300,7 @@ fn atomic_write_string(path: &Path, content: &str, is_state: bool) {
 pub struct CachedConfig {
     path: PathBuf,
     last_stamp: Option<(u128, u64)>,
-    cached: AppConfig,
+    cached: Arc<AppConfig>,
 }
 
 impl CachedConfig {
@@ -256,34 +309,73 @@ impl CachedConfig {
         Self {
             path,
             last_stamp,
-            cached: initial,
+            cached: Arc::new(initial),
         }
     }
 
-    pub fn load_if_changed(&mut self, force: bool) -> (AppConfig, bool) {
+    pub fn load_if_changed(&mut self, force: bool) -> (Arc<AppConfig>, bool) {
         let stamp = file_stamp(&self.path);
         if !force && stamp.is_some() && stamp == self.last_stamp {
-            return (self.cached.clone(), false);
+            return (Arc::clone(&self.cached), false);
         }
         let next = if self.path.is_file() {
             let Some(parsed) = try_load_config(&self.path) else {
                 self.last_stamp = stamp;
-                return (self.cached.clone(), false);
+                return (Arc::clone(&self.cached), false);
             };
             parsed
         } else {
             load_or_create_config(&self.path)
         };
         let updated_stamp = file_stamp(&self.path);
-        let changed = self.cached != next || force;
-        self.cached = next.clone();
+        let changed = *self.cached != next || force;
+        if changed {
+            self.cached = Arc::new(next);
+        }
         self.last_stamp = updated_stamp;
-        (next, changed)
+        (Arc::clone(&self.cached), changed)
     }
 
-    pub fn current(&self) -> &AppConfig {
+    pub fn current(&self) -> &Arc<AppConfig> {
         &self.cached
     }
+}
+
+enum ConfigSaveOp {
+    InvokePrefix(PathBuf, char),
+    Language(PathBuf, bool),
+    Theme(PathBuf, bool),
+}
+
+fn config_save_worker() -> &'static std::sync::mpsc::Sender<ConfigSaveOp> {
+    static TX: OnceLock<std::sync::mpsc::Sender<ConfigSaveOp>> = OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<ConfigSaveOp>();
+        std::thread::spawn(move || {
+            while let Ok(op) = rx.recv() {
+                match op {
+                    ConfigSaveOp::InvokePrefix(path, prefix) => {
+                        save_invoke_prefix(&path, prefix);
+                    }
+                    ConfigSaveOp::Language(path, use_vi) => save_language(&path, use_vi),
+                    ConfigSaveOp::Theme(path, is_light) => save_theme(&path, is_light),
+                }
+            }
+        });
+        tx
+    })
+}
+
+pub fn save_invoke_prefix_async(path: PathBuf, prefix: char) {
+    let _ = config_save_worker().send(ConfigSaveOp::InvokePrefix(path, prefix));
+}
+
+pub fn save_language_async(path: PathBuf, use_vi: bool) {
+    let _ = config_save_worker().send(ConfigSaveOp::Language(path, use_vi));
+}
+
+pub fn save_theme_async(path: PathBuf, is_light: bool) {
+    let _ = config_save_worker().send(ConfigSaveOp::Theme(path, is_light));
 }
 
 fn mutate_existing_or_create_config(path: &Path, mutate: impl FnOnce(&mut AppConfig)) {
@@ -347,16 +439,15 @@ pub fn now_unix_secs() -> u64 {
 }
 
 impl StateStore {
+    pub fn try_load(path: &Path) -> Option<Self> {
+        let raw = fs::read_to_string(path).ok()?;
+        let cleaned = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+        serde_json::from_str::<StateStore>(cleaned).ok()
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn load(path: &Path) -> Self {
-        if path.is_file()
-            && let Ok(raw) = fs::read_to_string(path)
-        {
-            let cleaned = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
-            if let Ok(store) = serde_json::from_str::<StateStore>(cleaned) {
-                return store;
-            }
-        }
-        Self::default()
+        Self::try_load(path).unwrap_or_default()
     }
 
     pub fn save(&self, path: &Path) {
@@ -384,10 +475,7 @@ impl StateStore {
             .unwrap_or(false)
     }
 
-    pub fn frecency_score(&self, skill_name: &str, now_secs: u64) -> i64 {
-        let Some(u) = self.skills.get(skill_name) else {
-            return 0;
-        };
+    fn compute_frecency(u: &SkillUsage, now_secs: u64) -> i64 {
         if u.count == 0 {
             return 0;
         }
@@ -404,6 +492,21 @@ impl StateStore {
         let base = u.count as i64;
         if mult == 0 { (base / 2).max(1) } else { base * mult }
     }
+
+    pub fn frecency_score(&self, skill_name: &str, now_secs: u64) -> i64 {
+        let Some(u) = self.skills.get(skill_name) else {
+            return 0;
+        };
+        Self::compute_frecency(u, now_secs)
+    }
+
+    /// Return `(pinned, frecency_score)` with a single `HashMap` lookup.
+    pub fn usage_summary(&self, skill_name: &str, now_secs: u64) -> (bool, i64) {
+        let Some(u) = self.skills.get(skill_name) else {
+            return (false, 0);
+        };
+        (u.pinned, Self::compute_frecency(u, now_secs))
+    }
 }
 
 /// Thread-safe handle serializing all `state.json` mutations across UI and background threads.
@@ -416,9 +519,21 @@ pub struct SharedStateStore {
 impl SharedStateStore {
     pub fn load_shared(path: &Path) -> Self {
         let stamp = file_stamp(path);
-        let store = StateStore::load(path);
+        let (store, corrupt_on_disk) = if path.is_file() {
+            match StateStore::try_load(path) {
+                Some(loaded) => (loaded, false),
+                None => (StateStore::default(), true),
+            }
+        } else {
+            (StateStore::default(), false)
+        };
         Self {
-            inner: Arc::new(Mutex::new((path.to_path_buf(), stamp, store))),
+            inner: Arc::new(Mutex::new((
+                path.to_path_buf(),
+                stamp,
+                Arc::new(store),
+                corrupt_on_disk,
+            ))),
             generation: Arc::new(AtomicU64::new(1)),
         }
     }
@@ -427,46 +542,65 @@ impl SharedStateStore {
         self.generation.load(Ordering::Acquire)
     }
 
-    pub fn reload_if_changed(&self, force: bool) -> (StateStore, u64, bool) {
+    pub fn reload_if_changed(&self, force: bool) -> (Arc<StateStore>, u64, bool) {
         let Ok(mut guard) = self.inner.lock() else {
-            return (StateStore::default(), self.generation(), false);
+            return (Arc::new(StateStore::default()), self.generation(), false);
         };
         let stamp = file_stamp(&guard.0);
         if !force && stamp.is_some() && stamp == guard.1 {
-            return (guard.2.clone(), self.generation(), false);
+            return (Arc::clone(&guard.2), self.generation(), false);
         }
-        let loaded = StateStore::load(&guard.0);
-        guard.1 = file_stamp(&guard.0);
-        guard.2 = loaded.clone();
+        if guard.0.is_file() {
+            let Some(loaded) = StateStore::try_load(&guard.0) else {
+                guard.3 = true;
+                guard.1 = stamp;
+                return (Arc::clone(&guard.2), self.generation(), false);
+            };
+            guard.3 = false;
+            guard.1 = file_stamp(&guard.0);
+            let arc_loaded = Arc::new(loaded);
+            guard.2 = Arc::clone(&arc_loaded);
+            let next_gen = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+            return (arc_loaded, next_gen, true);
+        }
+        guard.3 = false;
+        guard.1 = None;
+        guard.2 = Arc::new(StateStore::default());
         let next_gen = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
-        (loaded, next_gen, true)
+        (Arc::clone(&guard.2), next_gen, true)
     }
 
-    pub fn snapshot(&self) -> StateStore {
+    pub fn snapshot(&self) -> Arc<StateStore> {
         self.inner
             .lock()
-            .map(|g| g.2.clone())
-            .unwrap_or_default()
+            .map(|g| Arc::clone(&g.2))
+            .unwrap_or_else(|_| Arc::new(StateStore::default()))
     }
 
-    pub fn toggle_pin(&self, skill_name: &str) -> (StateStore, u64) {
+    pub fn toggle_pin(&self, skill_name: &str) -> (Arc<StateStore>, u64) {
         let Ok(mut guard) = self.inner.lock() else {
-            return (StateStore::default(), self.generation());
+            return (Arc::new(StateStore::default()), self.generation());
         };
-        guard.2.toggle_pin(skill_name);
-        let path = guard.0.clone();
-        guard.2.save(&path);
-        guard.1 = file_stamp(&path);
+        let g = &mut *guard;
+        let store = Arc::make_mut(&mut g.2);
+        store.toggle_pin(skill_name);
+        if !g.3 {
+            store.save(&g.0);
+            g.1 = file_stamp(&g.0);
+        }
         let next_gen = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
-        (guard.2.clone(), next_gen)
+        (Arc::clone(&g.2), next_gen)
     }
 
     pub fn record_use(&self, skill_name: &str, now_secs: u64) {
         if let Ok(mut guard) = self.inner.lock() {
-            guard.2.record_use(skill_name, now_secs);
-            let path = guard.0.clone();
-            guard.2.save(&path);
-            guard.1 = file_stamp(&path);
+            let g = &mut *guard;
+            let store = Arc::make_mut(&mut g.2);
+            store.record_use(skill_name, now_secs);
+            if !g.3 {
+                store.save(&g.0);
+                g.1 = file_stamp(&g.0);
+            }
             self.generation.fetch_add(1, Ordering::AcqRel);
         }
     }
@@ -623,13 +757,95 @@ mod tests {
 
         let (loaded, changed) = cache.load_if_changed(false);
         assert!(!changed);
-        assert_eq!(loaded, good);
-        assert_eq!(cache.current(), &good);
+        assert_eq!(loaded.as_ref(), &good);
+        assert_eq!(cache.current().as_ref(), &good);
 
         let (forced, forced_changed) = cache.load_if_changed(true);
         assert!(!forced_changed);
-        assert_eq!(forced, good);
+        assert_eq!(forced.as_ref(), &good);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_v02_config_migrates_auto_peek_and_protects_terminals() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("cfg-migrate-{stamp}-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let cfg_path = dir.join("config.json");
+
+        fs::write(&cfg_path, "{\"hotkey\":\"Alt+M\",\"auto_peek_line\":true}\n").unwrap();
+        let migrated = load_or_create_config(&cfg_path);
+        assert_eq!(migrated.config_version, CURRENT_CONFIG_VERSION);
+        assert!(!migrated.auto_peek_line);
+        for host in ["WindowsTerminal.exe", "Orca.exe", "Code.exe", "Cursor.exe"] {
+            assert!(
+                migrated.peek_exclude_processes.iter().any(|p| p == host),
+                "expected {host} in migrated peek_exclude_processes"
+            );
+        }
+
+        let persisted = fs::read_to_string(&cfg_path).unwrap();
+        assert!(persisted.contains("\"auto_peek_line\": false"));
+        assert!(persisted.contains("\"config_version\": 2"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shared_state_store_preserves_corrupt_state_file() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("state-corrupt-{stamp}-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let state_path = dir.join("state.json");
+        let bad = "{ \"skills\": { broken";
+        fs::write(&state_path, bad).unwrap();
+
+        let shared = SharedStateStore::load_shared(&state_path);
+        shared.toggle_pin("alpha");
+        shared.record_use("beta", 1_700_000_000);
+        let (_, _, reloaded_changed) = shared.reload_if_changed(true);
+        assert!(!reloaded_changed);
+        assert_eq!(fs::read_to_string(&state_path).unwrap(), bad);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cached_config_reuses_arc_when_unchanged() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("cfg-arc-{stamp}-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let cfg_path = dir.join("config.json");
+        let initial = load_or_create_config(&cfg_path);
+        let mut cache = CachedConfig::new(cfg_path, initial);
+        let (a1, ch1) = cache.load_if_changed(false);
+        let (a2, ch2) = cache.load_if_changed(false);
+        assert!(!ch1);
+        assert!(!ch2);
+        assert!(Arc::ptr_eq(&a1, &a2));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn state_store_usage_summary_matches_pinned_and_frecency() {
+        let mut st = StateStore::default();
+        assert_eq!(st.usage_summary("missing", 1_000_000), (false, 0));
+        st.toggle_pin("alpha");
+        st.record_use("alpha", 1_000_000);
+        st.record_use("alpha", 1_000_100);
+        assert_eq!(
+            st.usage_summary("alpha", 1_000_200),
+            (st.is_pinned("alpha"), st.frecency_score("alpha", 1_000_200))
+        );
     }
 }

@@ -500,7 +500,8 @@ fn watcher_loop(
         }
 
         // WAIT_FAILED or unexpected return: prune broken handles or sleep briefly instead of spinning.
-        break;
+        watches.retain(|w| w.armed);
+        std::thread::sleep(std::time::Duration::from_millis(250));
     }
 }
 

@@ -5,7 +5,8 @@ use std::ffi::OsStr;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{
@@ -22,7 +23,7 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, CountClipboardFormats, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
-    IsClipboardFormatAvailable, OpenClipboard, SetClipboardData,
+    GetClipboardSequenceNumber, IsClipboardFormatAvailable, OpenClipboard, SetClipboardData,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Memory::{
@@ -40,10 +41,10 @@ use windows_sys::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
-    KEYEVENTF_UNICODE, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey,
-    SendInput, UnregisterHotKey, VK_C, VK_CONTROL, VK_HOME, VK_LEFT, VK_MENU, VK_RETURN,
-    VK_RIGHT, VK_SHIFT, VK_TAB, VK_V,
+    GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
+    KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
+    RegisterHotKey, SendInput, UnregisterHotKey, VK_C, VK_CONTROL, VK_HOME, VK_LEFT, VK_LWIN,
+    VK_MENU, VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_TAB, VK_V,
 };
 use windows_sys::Win32::UI::Shell::{
     NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_WARNING, NIM_ADD, NIM_DELETE, NIM_MODIFY,
@@ -321,7 +322,43 @@ pub fn are_confirm_keys_down() -> bool {
     unsafe {
         let enter_down = (GetAsyncKeyState(VK_RETURN as i32) as u16) & 0x8000 != 0;
         let ctrl_down = (GetAsyncKeyState(VK_CONTROL as i32) as u16) & 0x8000 != 0;
-        enter_down || ctrl_down
+        let alt_down = (GetAsyncKeyState(VK_MENU as i32) as u16) & 0x8000 != 0;
+        let shift_down = (GetAsyncKeyState(VK_SHIFT as i32) as u16) & 0x8000 != 0;
+        enter_down || ctrl_down || alt_down || shift_down
+    }
+}
+
+pub fn is_builtin_terminal_host(exe: &str) -> bool {
+    let trimmed = exe.trim();
+    trimmed.eq_ignore_ascii_case("WindowsTerminal.exe")
+        || trimmed.eq_ignore_ascii_case("conhost.exe")
+        || trimmed.eq_ignore_ascii_case("cmd.exe")
+        || trimmed.eq_ignore_ascii_case("powershell.exe")
+        || trimmed.eq_ignore_ascii_case("pwsh.exe")
+        || trimmed.eq_ignore_ascii_case("alacritty.exe")
+        || trimmed.eq_ignore_ascii_case("wezterm-gui.exe")
+        || trimmed.eq_ignore_ascii_case("mintty.exe")
+}
+
+pub fn should_auto_peek(
+    auto_peek: bool,
+    exe: &str,
+    exclude_processes: &[String],
+    busy: bool,
+) -> bool {
+    if !auto_peek || busy || is_builtin_terminal_host(exe) {
+        return false;
+    }
+    !exclude_processes
+        .iter()
+        .any(|p| p.trim().eq_ignore_ascii_case(exe.trim()))
+}
+
+pub fn compute_codex_auto_tab_paste(rest_flags: &str, cursor_left_steps: usize) -> (String, usize) {
+    if cursor_left_steps > 0 && !rest_flags.is_empty() {
+        (format!(" {rest_flags}"), rest_flags.chars().count() + 1)
+    } else {
+        (rest_flags.to_string(), cursor_left_steps)
     }
 }
 
@@ -859,13 +896,19 @@ fn clear_clipboard() {
 }
 
 fn key_input(vk: u16, up: bool) -> INPUT {
+    let ext = if matches!(vk, VK_HOME | VK_LEFT | VK_RIGHT) {
+        KEYEVENTF_EXTENDEDKEY
+    } else {
+        0
+    };
+    let flags = ext | if up { KEYEVENTF_KEYUP } else { 0 };
     INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
                 wVk: vk,
                 wScan: 0,
-                dwFlags: if up { KEYEVENTF_KEYUP } else { 0 },
+                dwFlags: flags,
                 time: 0,
                 dwExtraInfo: 0,
             },
@@ -1037,18 +1080,53 @@ pub fn extract_skill_mention(line: &str) -> Option<String> {
     extract_skill_mention_with_prefix(line).map(|(_, name)| name)
 }
 
-fn wait_for_alt_release() {
-    let deadline = std::time::Instant::now() + Duration::from_millis(120);
-    while std::time::Instant::now() < deadline {
-        let alt_down = unsafe { GetAsyncKeyState(VK_MENU as i32) as u16 } & 0x8000 != 0;
-        if !alt_down {
-            break;
+fn any_modifier_down() -> bool {
+    unsafe {
+        let alt_down = (GetAsyncKeyState(VK_MENU as i32) as u16) & 0x8000 != 0;
+        let ctrl_down = (GetAsyncKeyState(VK_CONTROL as i32) as u16) & 0x8000 != 0;
+        let shift_down = (GetAsyncKeyState(VK_SHIFT as i32) as u16) & 0x8000 != 0;
+        let lwin_down = (GetAsyncKeyState(VK_LWIN as i32) as u16) & 0x8000 != 0;
+        let rwin_down = (GetAsyncKeyState(VK_RWIN as i32) as u16) & 0x8000 != 0;
+        alt_down || ctrl_down || shift_down || lwin_down || rwin_down
+    }
+}
+
+fn wait_for_modifiers_released(timeout_ms: u64) -> bool {
+    let deadline = std::time::Instant::now() + Duration::from_millis(timeout_ms);
+    loop {
+        if !any_modifier_down() {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
         }
         std::thread::sleep(Duration::from_millis(8));
     }
 }
 
-pub fn peek_current_line_skill() -> Option<(char, String)> {
+fn restore_clipboard_if_unchanged(saved: Option<&str>, expected_seq: u32, copied_other: bool) {
+    let cur_seq = unsafe { GetClipboardSequenceNumber() };
+    if !copied_other && cur_seq != expected_seq {
+        return;
+    }
+    if let Some(prev) = saved {
+        if !set_clipboard_text(prev) {
+            std::thread::sleep(Duration::from_millis(15));
+            let _ = set_clipboard_text(prev);
+        }
+    } else {
+        clear_clipboard();
+    }
+}
+
+pub fn peek_current_line_skill(fg_hwnd: isize) -> Option<(char, String)> {
+    if !wait_for_modifiers_released(150) {
+        return None;
+    }
+    if fg_hwnd != 0 && unsafe { GetForegroundWindow() != fg_hwnd as HWND } {
+        return None;
+    }
+
     let saved = match snapshot_plain_text_clipboard() {
         ClipboardSnapshot::NonPlainOrBusy => return None,
         ClipboardSnapshot::Empty => None,
@@ -1058,23 +1136,33 @@ pub fn peek_current_line_skill() -> Option<(char, String)> {
     if !set_clipboard_text(sentinel) {
         return None;
     }
+    let seq_after_sentinel = unsafe { GetClipboardSequenceNumber() };
 
-    wait_for_alt_release();
+    if fg_hwnd != 0 && unsafe { GetForegroundWindow() != fg_hwnd as HWND } {
+        restore_clipboard_if_unchanged(saved.as_deref(), seq_after_sentinel, false);
+        return None;
+    }
     send_key_combo(&[VK_SHIFT, VK_HOME]);
     std::thread::sleep(Duration::from_millis(20));
+    if fg_hwnd != 0 && unsafe { GetForegroundWindow() != fg_hwnd as HWND } {
+        restore_clipboard_if_unchanged(saved.as_deref(), seq_after_sentinel, false);
+        return None;
+    }
     send_key_combo(&[VK_CONTROL, VK_C]);
     std::thread::sleep(Duration::from_millis(30));
-    send_key_combo(&[VK_RIGHT]);
 
     let copied = read_unicode_clipboard_only().unwrap_or_default();
-
-    if let Some(prev) = saved {
-        set_clipboard_text(&prev);
-    } else {
-        clear_clipboard();
+    let copied_new = !copied.is_empty() && copied != sentinel;
+    if copied_new && (fg_hwnd == 0 || unsafe { GetForegroundWindow() == fg_hwnd as HWND }) {
+        send_key_combo(&[VK_RIGHT]);
     }
 
-    if copied.is_empty() || copied == sentinel {
+    if copied == sentinel || unsafe { GetClipboardSequenceNumber() } == seq_after_sentinel || copied_new
+    {
+        restore_clipboard_if_unchanged(saved.as_deref(), seq_after_sentinel, copied_new);
+    }
+
+    if !copied_new {
         return None;
     }
     extract_skill_mention_with_prefix(&copied)
@@ -1118,6 +1206,11 @@ fn send_left_arrow_batch(steps: usize) {
     }
 }
 
+fn is_target_still_foreground(hwnd: isize) -> bool {
+    hwnd == 0
+        || unsafe { IsWindow(hwnd as HWND) != 0 && GetForegroundWindow() == hwnd as HWND }
+}
+
 pub fn paste_text_to_window(
     hwnd: isize,
     text: &str,
@@ -1138,32 +1231,39 @@ pub fn paste_text_to_window(
     }
     std::thread::sleep(Duration::from_millis(delay_ms.max(10)));
 
-    if hwnd != 0 {
-        let target_active = unsafe {
-            IsWindow(hwnd as HWND) != 0 && GetForegroundWindow() == hwnd as HWND
-        };
-        if !target_active {
-            let _ = copy_to_clipboard(text);
-            return;
-        }
+    if !is_target_still_foreground(hwnd) {
+        let _ = copy_to_clipboard(text);
+        return;
     }
 
+    let mut effective_left_steps = cursor_left_steps;
     if codex_auto_tab && let Some((skill_token, rest_flags)) = split_codex_command(text) {
         // Optional 2-phase Codex auto-Tab mode (disabled by default to avoid Tab-submit conflicts).
         send_unicode_text(skill_token, codex_char_delay_ms);
         std::thread::sleep(Duration::from_millis(codex_tab_delay_ms.max(20)));
+        if !is_target_still_foreground(hwnd) {
+            return;
+        }
         send_key_combo(&[VK_TAB]);
         if !rest_flags.is_empty() {
+            let (paste_flags, adjusted_left) =
+                compute_codex_auto_tab_paste(rest_flags, cursor_left_steps);
+            effective_left_steps = adjusted_left;
             std::thread::sleep(Duration::from_millis(40));
-            paste_via_clipboard(rest_flags);
+            if !is_target_still_foreground(hwnd) {
+                return;
+            }
+            paste_via_clipboard(&paste_flags);
         }
     } else {
         paste_via_clipboard(text);
     }
 
-    if cursor_left_steps > 0 {
+    if effective_left_steps > 0 && is_target_still_foreground(hwnd) {
         std::thread::sleep(Duration::from_millis(delay_ms.max(25)));
-        send_left_arrow_batch(cursor_left_steps);
+        if is_target_still_foreground(hwnd) {
+            send_left_arrow_batch(effective_left_steps);
+        }
     }
 }
 
@@ -1182,14 +1282,20 @@ fn paste_via_clipboard(text: &str) {
         send_unicode_text(text, 0);
         return;
     }
+    let seq = unsafe { GetClipboardSequenceNumber() };
     std::thread::sleep(Duration::from_millis(20));
     send_key_combo(&[VK_CONTROL, VK_V]);
-    std::thread::sleep(Duration::from_millis(80));
+    std::thread::sleep(Duration::from_millis(120));
 
-    if let Some(prev) = saved {
-        set_clipboard_text(&prev);
-    } else {
-        clear_clipboard();
+    if unsafe { GetClipboardSequenceNumber() } == seq {
+        if let Some(prev) = saved {
+            if !set_clipboard_text(&prev) {
+                std::thread::sleep(Duration::from_millis(15));
+                let _ = set_clipboard_text(&prev);
+            }
+        } else {
+            clear_clipboard();
+        }
     }
 }
 
@@ -1198,9 +1304,10 @@ struct ThreadState {
     hotkey: String,
     hotkey_ok: bool,
     target_processes: Vec<String>,
-    workspace_roots: Vec<String>,
     peek_exclude_processes: Vec<String>,
     auto_peek: bool,
+    popup_open: Arc<AtomicBool>,
+    paste_in_flight: Arc<AtomicBool>,
     config_path: std::path::PathBuf,
 }
 
@@ -1221,7 +1328,7 @@ unsafe extern "system" fn wnd_proc(
         WM_HOTKEY if wparam == HOTKEY_ID as usize => {
             if !ptr.is_null() {
                 let t0 = std::time::Instant::now();
-                let (fg_hwnd, exe, peek_excluded, auto_peek, tx) = {
+                let (fg_hwnd, exe, peek_excluded, auto_peek, busy, tx) = {
                     let state = unsafe { &*ptr };
                     let (fg_hwnd, exe) = get_foreground_window_and_process();
                     let matches = state
@@ -1231,20 +1338,25 @@ unsafe extern "system" fn wnd_proc(
                     if !matches {
                         return 0;
                     }
-                    let peek_excluded = state
-                        .peek_exclude_processes
-                        .iter()
-                        .any(|p| p.eq_ignore_ascii_case(&exe));
+                    let busy = state.popup_open.load(Ordering::Acquire)
+                        || state.paste_in_flight.load(Ordering::Acquire);
+                    let peek_excluded = !should_auto_peek(
+                        state.auto_peek,
+                        &exe,
+                        &state.peek_exclude_processes,
+                        busy,
+                    );
                     (
                         fg_hwnd,
                         exe,
                         peek_excluded,
                         state.auto_peek,
+                        busy,
                         state.tx.clone(),
                     )
                 };
-                let (peek_prefix, detected_skill) = if auto_peek && !peek_excluded {
-                    match peek_current_line_skill() {
+                let (peek_prefix, detected_skill) = if auto_peek && !peek_excluded && !busy {
+                    match peek_current_line_skill(fg_hwnd) {
                         Some((p, s)) => (Some(p), Some(s)),
                         None => (None, None),
                     }
@@ -1303,10 +1415,17 @@ unsafe extern "system" fn wnd_proc(
                         nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
                         nid.hWnd = hwnd;
                         nid.uID = 1;
-                        nid.uFlags = NIF_TIP | if hk_ok { 0 } else { NIF_INFO };
-                        let tip_key = if hk_ok { &state.hotkey } else { &cfg.hotkey };
-                        write_wide_bounded(&mut nid.szTip, &format_tray_tooltip(tip_key, hk_ok));
-                        if !hk_ok {
+                        nid.uFlags = NIF_TIP | if state.hotkey_ok { 0 } else { NIF_INFO };
+                        let tip_key = if state.hotkey_ok {
+                            &state.hotkey
+                        } else {
+                            &cfg.hotkey
+                        };
+                        write_wide_bounded(
+                            &mut nid.szTip,
+                            &format_tray_tooltip(tip_key, state.hotkey_ok),
+                        );
+                        if !state.hotkey_ok {
                             nid.dwInfoFlags = NIIF_WARNING;
                             write_wide_bounded(&mut nid.szInfoTitle, "Agent Skill Palette");
                             write_wide_bounded(
@@ -1317,7 +1436,6 @@ unsafe extern "system" fn wnd_proc(
                         nid_out = Some(nid);
                     }
                     state.target_processes = cfg.target_processes;
-                    state.workspace_roots = cfg.workspace_roots;
                     state.peek_exclude_processes = cfg.peek_exclude_processes;
                     state.auto_peek = cfg.auto_peek_line;
                     nid_out
@@ -1443,12 +1561,14 @@ fn show_tray_menu(hwnd: HWND, hotkey: &str) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn start_win32_thread(
     hotkey: String,
     target_processes: Vec<String>,
-    workspace_roots: Vec<String>,
     peek_exclude_processes: Vec<String>,
     auto_peek: bool,
+    popup_open: Arc<AtomicBool>,
+    paste_in_flight: Arc<AtomicBool>,
     config_path: std::path::PathBuf,
     tx: smol::channel::Sender<Win32Event>,
 ) {
@@ -1502,9 +1622,10 @@ pub fn start_win32_thread(
             hotkey: hotkey.clone(),
             hotkey_ok: hk_ok,
             target_processes,
-            workspace_roots,
             peek_exclude_processes,
             auto_peek,
+            popup_open,
+            paste_in_flight,
             config_path,
         });
         let state_ptr = Box::into_raw(state);
@@ -1736,5 +1857,50 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn should_auto_peek_blocks_terminal_hosts_and_busy_state() {
+        let empty: Vec<String> = Vec::new();
+        assert!(!should_auto_peek(false, "Notepad.exe", &empty, false));
+        assert!(!should_auto_peek(true, "Notepad.exe", &empty, true));
+        assert!(!should_auto_peek(true, "WindowsTerminal.exe", &empty, false));
+        assert!(!should_auto_peek(true, "windowsterminal.exe", &empty, false));
+        assert!(!should_auto_peek(true, "pwsh.exe", &empty, false));
+        assert!(should_auto_peek(true, "Notepad.exe", &empty, false));
+
+        let custom = vec!["Orca.exe".to_string(), "Code.exe".to_string()];
+        assert!(!should_auto_peek(true, "Orca.exe", &custom, false));
+        assert!(!should_auto_peek(true, "code.exe", &custom, false));
+        assert!(should_auto_peek(true, "Slack.exe", &custom, false));
+    }
+
+    #[test]
+    fn key_input_sets_extended_flag_for_navigation_keys() {
+        for vk in [VK_HOME, VK_LEFT, VK_RIGHT] {
+            let down = key_input(vk, false);
+            let up = key_input(vk, true);
+            unsafe {
+                assert_ne!(down.Anonymous.ki.dwFlags & KEYEVENTF_EXTENDEDKEY, 0);
+                assert_ne!(up.Anonymous.ki.dwFlags & KEYEVENTF_EXTENDEDKEY, 0);
+                assert_ne!(up.Anonymous.ki.dwFlags & KEYEVENTF_KEYUP, 0);
+            }
+        }
+        let plain = key_input(VK_RETURN, false);
+        unsafe {
+            assert_eq!(plain.Anonymous.ki.dwFlags & KEYEVENTF_EXTENDEDKEY, 0);
+        }
+    }
+
+    #[test]
+    fn compute_codex_auto_tab_paste_preserves_smart_cursor_gap() {
+        assert_eq!(
+            compute_codex_auto_tab_paste("--hard --tdd ", 13),
+            (" --hard --tdd ".to_string(), 14)
+        );
+        assert_eq!(
+            compute_codex_auto_tab_paste("--hard", 0),
+            ("--hard".to_string(), 0)
+        );
     }
 }

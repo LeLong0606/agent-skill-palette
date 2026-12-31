@@ -148,15 +148,107 @@ fn score_positions_ascii(
     score
 }
 
+enum SmallChars<const N: usize> {
+    Stack { buf: [char; N], len: usize },
+    Heap(Vec<char>),
+}
+
+impl<const N: usize> SmallChars<N> {
+    fn from_lowercased(input: &str) -> Self {
+        if input.contains('\u{03A3}') {
+            let v: Vec<char> = input.to_lowercase().chars().collect();
+            return Self::Heap(v);
+        }
+        let mut buf = ['\0'; N];
+        let mut len = 0usize;
+        let mut heap: Option<Vec<char>> = None;
+        for ch in input.chars() {
+            for lc in ch.to_lowercase() {
+                if let Some(ref mut v) = heap {
+                    v.push(lc);
+                } else if len < N {
+                    buf[len] = lc;
+                    len += 1;
+                } else {
+                    let mut v = Vec::with_capacity(len + 16);
+                    v.extend_from_slice(&buf[..len]);
+                    v.push(lc);
+                    heap = Some(v);
+                }
+            }
+        }
+        match heap {
+            Some(v) => Self::Heap(v),
+            None => Self::Stack { buf, len },
+        }
+    }
+
+    fn as_slice(&self) -> &[char] {
+        match self {
+            Self::Stack { buf, len } => &buf[..*len],
+            Self::Heap(v) => v.as_slice(),
+        }
+    }
+}
+
+enum SmallPositions<const N: usize> {
+    Stack { buf: [usize; N], len: usize },
+    Heap(Vec<usize>),
+}
+
+impl<const N: usize> SmallPositions<N> {
+    fn with_capacity(cap: usize) -> Self {
+        if cap <= N {
+            Self::Stack {
+                buf: [0usize; N],
+                len: 0,
+            }
+        } else {
+            Self::Heap(Vec::with_capacity(cap))
+        }
+    }
+
+    fn push(&mut self, pos: usize) {
+        match self {
+            Self::Stack { buf, len } if *len < N => {
+                buf[*len] = pos;
+                *len += 1;
+            }
+            Self::Stack { buf, len } => {
+                let mut v = Vec::with_capacity(*len + 16);
+                v.extend_from_slice(&buf[..*len]);
+                v.push(pos);
+                *self = Self::Heap(v);
+            }
+            Self::Heap(v) => v.push(pos),
+        }
+    }
+
+    fn clear(&mut self) {
+        match self {
+            Self::Stack { len, .. } => *len = 0,
+            Self::Heap(v) => v.clear(),
+        }
+    }
+
+    fn as_slice(&self) -> &[usize] {
+        match self {
+            Self::Stack { buf, len } => &buf[..*len],
+            Self::Heap(v) => v.as_slice(),
+        }
+    }
+}
+
 fn fuzzy_score_unicode(query: &str, target: &str) -> Option<i64> {
-    let q_lc = query.trim().to_ascii_lowercase();
-    if q_lc.is_empty() {
+    let q_trimmed = query.trim();
+    if q_trimmed.is_empty() {
         return Some(0);
     }
-    let t_lc = target.to_ascii_lowercase();
 
-    let q_chars: Vec<char> = q_lc.chars().collect();
-    let t_chars: Vec<char> = t_lc.chars().collect();
+    let q_buf = SmallChars::<64>::from_lowercased(q_trimmed);
+    let t_buf = SmallChars::<128>::from_lowercased(target);
+    let q_chars = q_buf.as_slice();
+    let t_chars = t_buf.as_slice();
 
     if t_chars.len() < q_chars.len() {
         return None;
@@ -169,10 +261,11 @@ fn fuzzy_score_unicode(query: &str, target: &str) -> Option<i64> {
     // Prefer greedy alignment picking word-boundary occurrences when available,
     // plus every contiguous substring match so e.g. `"plan"` aligns cleanly inside `"project-plan"`.
     let mut best_score: Option<i64> = None;
+    let mut positions = SmallPositions::<128>::with_capacity(q_chars.len());
     for prefer_boundary in [true, false] {
-        let mut positions = Vec::with_capacity(q_chars.len());
+        positions.clear();
         let mut t_idx = 0usize;
-        for &qc in &q_chars {
+        for &qc in q_chars {
             let mut found = None;
             let mut first_match = None;
             while t_idx < t_chars.len() {
@@ -198,16 +291,20 @@ fn fuzzy_score_unicode(query: &str, target: &str) -> Option<i64> {
                 break;
             }
         }
-        if positions.len() == q_chars.len() {
-            let sc = score_positions(&q_lc, &t_lc, &t_chars, &positions);
+        let pos_slice = positions.as_slice();
+        if pos_slice.len() == q_chars.len() {
+            let sc = score_positions(q_chars, t_chars, pos_slice);
             best_score = Some(best_score.map_or(sc, |prev| prev.max(sc)));
         }
     }
 
     for start in 0..=t_chars.len().saturating_sub(q_chars.len()) {
         if t_chars[start..start + q_chars.len()] == q_chars[..] {
-            let positions: Vec<usize> = (start..start + q_chars.len()).collect();
-            let sc = score_positions(&q_lc, &t_lc, &t_chars, &positions);
+            positions.clear();
+            for offset in 0..q_chars.len() {
+                positions.push(start + offset);
+            }
+            let sc = score_positions(q_chars, t_chars, positions.as_slice());
             best_score = Some(best_score.map_or(sc, |prev| prev.max(sc)));
         }
     }
@@ -215,14 +312,16 @@ fn fuzzy_score_unicode(query: &str, target: &str) -> Option<i64> {
     best_score
 }
 
-fn score_positions(q_lc: &str, t_lc: &str, t_chars: &[char], positions: &[usize]) -> i64 {
+fn score_positions(q_chars: &[char], t_chars: &[char], positions: &[usize]) -> i64 {
     let mut score = 0i64;
-    if t_lc == q_lc {
+    if t_chars == q_chars {
         score += 120;
-    } else if t_lc.starts_with(&format!("{q_lc}-")) || t_lc.starts_with(&format!("{q_lc}_")) {
-        score += 75;
-    } else if t_lc.starts_with(q_lc) {
-        score += 30;
+    } else if t_chars.starts_with(q_chars) {
+        if matches!(t_chars.get(q_chars.len()), Some('-' | '_')) {
+            score += 75;
+        } else {
+            score += 30;
+        }
     }
 
     let mut all_boundary = !positions.is_empty();
@@ -316,5 +415,14 @@ mod tests {
                 "parity mismatch for q={q:?}, t={t:?}"
             );
         }
+    }
+
+    #[test]
+    fn fuzzy_score_unicode_matches_uppercase_vietnamese() {
+        assert!(fuzzy_score("điều", "Điều-phối").is_some());
+        assert_eq!(
+            fuzzy_score("điều", "Điều-phối"),
+            fuzzy_score("Điều", "điều-phối")
+        );
     }
 }

@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -438,18 +439,142 @@ fn extract_enum_choices(after: &str) -> Vec<String> {
     parts
 }
 
-fn parse_bool_field(fields: &HashMap<String, String>, key: &str, default: bool) -> bool {
-    match fields.get(key).map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-        Some("false" | "no" | "0") => false,
-        Some("true" | "yes" | "1") => true,
-        _ => default,
+fn is_unc_path(path: &Path) -> bool {
+    let s = path.to_string_lossy();
+    s.starts_with("\\\\") || s.starts_with("//")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FrontmatterScan {
+    NeedMore,
+    NoFrontmatter,
+    Found {
+        fm_start: usize,
+        fm_end: usize,
+        body_start: usize,
+    },
+}
+
+#[inline]
+fn trim_ascii_whitespace_bytes(mut s: &[u8]) -> &[u8] {
+    while let Some(&b) = s.first() {
+        if b.is_ascii_whitespace() {
+            s = &s[1..];
+        } else {
+            break;
+        }
+    }
+    while let Some(&b) = s.last() {
+        if b.is_ascii_whitespace() {
+            s = &s[..s.len() - 1];
+        } else {
+            break;
+        }
+    }
+    s
+}
+
+fn find_frontmatter_bounds(bytes: &[u8], eof: bool) -> FrontmatterScan {
+    let start = if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        3
+    } else if !eof && bytes.len() < 3 && (bytes.is_empty() || [0xEF, 0xBB, 0xBF].starts_with(bytes))
+    {
+        return FrontmatterScan::NeedMore;
+    } else {
+        0
+    };
+
+    let after_bom = &bytes[start..];
+    if after_bom.len() < 3 {
+        return if eof {
+            FrontmatterScan::NoFrontmatter
+        } else {
+            FrontmatterScan::NeedMore
+        };
+    }
+    if !after_bom.starts_with(b"---") {
+        return FrontmatterScan::NoFrontmatter;
+    }
+
+    let mut fm_start = start + 3;
+    if bytes.len() <= fm_start {
+        return if eof {
+            FrontmatterScan::NoFrontmatter
+        } else {
+            FrontmatterScan::NeedMore
+        };
+    }
+    if bytes[fm_start..].starts_with(b"\r\n") {
+        fm_start += 2;
+    } else if bytes[fm_start] == b'\r' {
+        if !eof {
+            return FrontmatterScan::NeedMore;
+        }
+    } else if bytes[fm_start] == b'\n' {
+        fm_start += 1;
+    }
+
+    let mut offset = fm_start;
+    while offset < bytes.len() {
+        if let Some(rel_nl) = bytes[offset..].iter().position(|&b| b == b'\n') {
+            let line_end = offset + rel_nl;
+            if trim_ascii_whitespace_bytes(&bytes[offset..line_end]) == b"---" {
+                return FrontmatterScan::Found {
+                    fm_start,
+                    fm_end: offset,
+                    body_start: line_end + 1,
+                };
+            }
+            offset = line_end + 1;
+        } else if eof {
+            if trim_ascii_whitespace_bytes(&bytes[offset..]) == b"---" {
+                return FrontmatterScan::Found {
+                    fm_start,
+                    fm_end: offset,
+                    body_start: bytes.len(),
+                };
+            }
+            break;
+        } else {
+            return FrontmatterScan::NeedMore;
+        }
+    }
+
+    if eof {
+        FrontmatterScan::NoFrontmatter
+    } else {
+        FrontmatterScan::NeedMore
     }
 }
 
-fn parse_allowed_tools(fields: &HashMap<String, String>) -> Vec<String> {
-    let Some(raw) = fields.get("allowed-tools") else {
-        return Vec::new();
-    };
+struct FrontmatterMeta {
+    name: Option<String>,
+    description: String,
+    category: String,
+    argument_hint: String,
+    user_invocable: bool,
+    disable_model_invocation: bool,
+    allowed_tools: Vec<String>,
+}
+
+fn parse_bool_str(val: &str, default: bool) -> bool {
+    let trimmed = val.trim();
+    if trimmed.eq_ignore_ascii_case("false")
+        || trimmed.eq_ignore_ascii_case("no")
+        || trimmed == "0"
+    {
+        false
+    } else if trimmed.eq_ignore_ascii_case("true")
+        || trimmed.eq_ignore_ascii_case("yes")
+        || trimmed == "1"
+    {
+        true
+    } else {
+        default
+    }
+}
+
+fn parse_allowed_tools_raw(raw: &str) -> Vec<String> {
     let stripped = raw.trim().trim_start_matches('[').trim_end_matches(']');
     let mut items = Vec::new();
     let mut cur = String::new();
@@ -502,57 +627,260 @@ fn parse_allowed_tools(fields: &HashMap<String, String>) -> Vec<String> {
     items
 }
 
-fn is_unc_path(path: &Path) -> bool {
-    let s = path.to_string_lossy();
-    s.starts_with("\\\\") || s.starts_with("//")
+fn parse_frontmatter_meta(fm_str: &str) -> FrontmatterMeta {
+    let mut meta = FrontmatterMeta {
+        name: None,
+        description: String::new(),
+        category: "custom".to_string(),
+        argument_hint: String::new(),
+        user_invocable: true,
+        disable_model_invocation: false,
+        allowed_tools: Vec::new(),
+    };
+
+    let fm_lines: Vec<&str> = fm_str
+        .lines()
+        .collect();
+    let mut idx = 0usize;
+    while idx < fm_lines.len() {
+        let line = fm_lines[idx];
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') || line.starts_with(char::is_whitespace) {
+            idx += 1;
+            continue;
+        }
+        if let Some((k, v)) = line.split_once(':') {
+            let key = k.trim();
+            let val = v.trim();
+            let needed = matches!(
+                key,
+                "name"
+                    | "description"
+                    | "category"
+                    | "argument-hint"
+                    | "user-invocable"
+                    | "disable-model-invocation"
+                    | "allowed-tools"
+            );
+
+            let parsed_val: Option<String> = if matches!(val, ">" | ">-" | "|" | "|-") {
+                let preserve_newlines = val.starts_with('|');
+                idx += 1;
+                let mut block_lines: Vec<&str> = Vec::new();
+                while idx < fm_lines.len() {
+                    let next = fm_lines[idx];
+                    if next.trim().is_empty() {
+                        block_lines.push("");
+                        idx += 1;
+                    } else if next.starts_with(char::is_whitespace) {
+                        block_lines.push(next.trim());
+                        idx += 1;
+                    } else {
+                        break;
+                    }
+                }
+                while block_lines.last().is_some_and(|s| s.is_empty()) {
+                    block_lines.pop();
+                }
+                if needed {
+                    if preserve_newlines {
+                        Some(block_lines.join("\n"))
+                    } else {
+                        let mut joined = String::new();
+                        for part in block_lines.into_iter().filter(|s| !s.is_empty()) {
+                            if !joined.is_empty() {
+                                joined.push(' ');
+                            }
+                            joined.push_str(part);
+                        }
+                        Some(joined)
+                    }
+                } else {
+                    None
+                }
+            } else if val.is_empty() {
+                idx += 1;
+                let mut items = Vec::new();
+                while idx < fm_lines.len() {
+                    let next = fm_lines[idx];
+                    let nt = next.trim();
+                    if nt.is_empty() {
+                        idx += 1;
+                    } else if next.starts_with(char::is_whitespace) || nt.starts_with("- ") {
+                        if needed && let Some(rest_item) = nt.strip_prefix("- ") {
+                            items.push(unquote_scalar(rest_item));
+                        }
+                        idx += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if needed && !items.is_empty() {
+                    Some(items.join(", "))
+                } else {
+                    None
+                }
+            } else {
+                idx += 1;
+                if needed {
+                    Some(unquote_scalar(val))
+                } else {
+                    None
+                }
+            };
+
+            if let Some(pv) = parsed_val {
+                match key {
+                    "name" if !pv.is_empty() => meta.name = Some(pv),
+                    "description" => meta.description = pv,
+                    "category" => {
+                        let trimmed = pv.trim();
+                        if !trimmed.is_empty() {
+                            meta.category = trimmed.to_ascii_lowercase();
+                        }
+                    }
+                    "argument-hint" => meta.argument_hint = pv,
+                    "user-invocable" => meta.user_invocable = parse_bool_str(&pv, true),
+                    "disable-model-invocation" => {
+                        meta.disable_model_invocation = parse_bool_str(&pv, false);
+                    }
+                    "allowed-tools" => meta.allowed_tools = parse_allowed_tools_raw(&pv),
+                    _ => {}
+                }
+            }
+            continue;
+        }
+        idx += 1;
+    }
+
+    meta
 }
 
-pub fn parse_skill_file(skill_md: &Path, agent_label: &str) -> Option<SkillEntry> {
+pub fn parse_skill_file_with_buf(
+    skill_md: &Path,
+    agent_label: &str,
+    scratch: &mut Vec<u8>,
+) -> Option<SkillEntry> {
     if is_unc_path(skill_md) {
         return None;
     }
-    let meta = fs::symlink_metadata(skill_md).ok()?;
-    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_SKILL_MD_BYTES {
+    let meta_fs = fs::symlink_metadata(skill_md).ok()?;
+    if meta_fs.file_type().is_symlink()
+        || !meta_fs.is_file()
+        || meta_fs.len() > MAX_SKILL_MD_BYTES
+    {
         return None;
     }
-    let raw = fs::read_to_string(skill_md).ok()?;
-    let (fields, body) = parse_frontmatter(&raw);
-    let name = fields
-        .get("name")
-        .cloned()
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            skill_md
-                .parent()
-                .and_then(|p| p.file_name())
-                .map(|n| n.to_string_lossy().to_string())
-        })?;
-    let description = fields.get("description").cloned().unwrap_or_default();
-    let category = fields
-        .get("category")
-        .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "custom".to_string());
-    let argument_hint = fields.get("argument-hint").cloned().unwrap_or_default();
-    let user_invocable = parse_bool_field(&fields, "user-invocable", true);
-    let disable_model_invocation = parse_bool_field(&fields, "disable-model-invocation", false);
-    let allowed_tools = parse_allowed_tools(&fields);
-    let flag_descs = extract_flag_descriptions(&body);
-    let flags = parse_argument_hint(&argument_hint, &flag_descs);
+
+    scratch.clear();
+    if scratch.capacity() > 32 * 1024 {
+        scratch.shrink_to(16 * 1024);
+    }
+
+    let file = fs::File::open(skill_md).ok()?;
+    let mut limited = file.take(MAX_SKILL_MD_BYTES + 1);
+    let mut eof = false;
+    let scan_result = loop {
+        let old_len = scratch.len();
+        if old_len > MAX_SKILL_MD_BYTES as usize {
+            return None;
+        }
+        let chunk_target = 8192usize.min((MAX_SKILL_MD_BYTES as usize + 1) - old_len);
+        if chunk_target == 0 {
+            return None;
+        }
+        scratch.resize(old_len + chunk_target, 0);
+        let read_n = limited.read(&mut scratch[old_len..]).ok()?;
+        scratch.truncate(old_len + read_n);
+        if scratch.len() > MAX_SKILL_MD_BYTES as usize {
+            return None;
+        }
+        if read_n == 0 {
+            eof = true;
+        }
+        let scan = find_frontmatter_bounds(scratch, eof);
+        if !matches!(scan, FrontmatterScan::NeedMore) {
+            break scan;
+        }
+        if eof {
+            break FrontmatterScan::NoFrontmatter;
+        }
+    };
+
+    let (fm_meta, body_start) = match scan_result {
+        FrontmatterScan::Found {
+            fm_start,
+            fm_end,
+            body_start,
+        } => {
+            let fm_str = std::str::from_utf8(&scratch[fm_start..fm_end]).ok()?;
+            (parse_frontmatter_meta(fm_str), body_start)
+        }
+        FrontmatterScan::NoFrontmatter => (
+            FrontmatterMeta {
+                name: None,
+                description: String::new(),
+                category: "custom".to_string(),
+                argument_hint: String::new(),
+                user_invocable: true,
+                disable_model_invocation: false,
+                allowed_tools: Vec::new(),
+            },
+            scratch.len(),
+        ),
+        FrontmatterScan::NeedMore => return None,
+    };
+
+    let flags = if fm_meta.argument_hint.contains("--") {
+        if !eof {
+            loop {
+                let old_len = scratch.len();
+                if old_len > MAX_SKILL_MD_BYTES as usize {
+                    return None;
+                }
+                scratch.resize(old_len + 8192, 0);
+                let read_n = limited.read(&mut scratch[old_len..]).ok()?;
+                scratch.truncate(old_len + read_n);
+                if scratch.len() > MAX_SKILL_MD_BYTES as usize {
+                    return None;
+                }
+                if read_n == 0 {
+                    break;
+                }
+            }
+        }
+        let body = std::str::from_utf8(&scratch[body_start..]).ok()?;
+        let flag_descs = extract_flag_descriptions(body);
+        parse_argument_hint(&fm_meta.argument_hint, &flag_descs)
+    } else {
+        Vec::new()
+    };
+
+    let name = fm_meta.name.or_else(|| {
+        skill_md
+            .parent()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().to_string())
+    })?;
 
     Some(SkillEntry {
         name,
-        category,
-        description,
-        argument_hint,
+        category: fm_meta.category,
+        description: fm_meta.description,
+        argument_hint: fm_meta.argument_hint,
         flags,
         source_path: skill_md.to_path_buf(),
         agent_label: agent_label.to_string(),
-        user_invocable,
-        disable_model_invocation,
-        allowed_tools,
+        user_invocable: fm_meta.user_invocable,
+        disable_model_invocation: fm_meta.disable_model_invocation,
+        allowed_tools: fm_meta.allowed_tools,
         also_in: Vec::new(),
     })
+}
+
+pub fn parse_skill_file(skill_md: &Path, agent_label: &str) -> Option<SkillEntry> {
+    let mut scratch = Vec::with_capacity(8192);
+    parse_skill_file_with_buf(skill_md, agent_label, &mut scratch)
 }
 
 #[derive(Debug, Clone)]
@@ -562,7 +890,25 @@ pub struct ScannedSource {
     pub entries: Vec<(String, SkillEntry)>,
 }
 
-fn scan_single_source(src: &DiscoverySource) -> Option<ScannedSource> {
+fn scan_dir_slice(
+    dirs: &[(String, PathBuf)],
+    agent_label: &str,
+) -> Vec<(String, SkillEntry)> {
+    let mut scratch = Vec::with_capacity(8192);
+    let mut entries = Vec::new();
+    for (dir_name, dir) in dirs {
+        let skill_md = dir.join("SKILL.md");
+        if let Some(entry) = parse_skill_file_with_buf(&skill_md, agent_label, &mut scratch) {
+            entries.push((dir_name.clone(), entry));
+        }
+    }
+    entries
+}
+
+fn scan_single_source_with_workers(
+    src: &DiscoverySource,
+    max_workers: usize,
+) -> Option<ScannedSource> {
     if is_unc_path(&src.path) || !src.path.is_dir() {
         return None;
     }
@@ -588,19 +934,44 @@ fn scan_single_source(src: &DiscoverySource) -> Option<ScannedSource> {
     }
     dirs.sort_by(|a, b| a.1.cmp(&b.1));
 
-    let mut entries = Vec::new();
-    for (dir_name, dir) in dirs {
-        let skill_md = dir.join("SKILL.md");
-        if let Some(entry) = parse_skill_file(&skill_md, &src.agent_label) {
-            entries.push((dir_name, entry));
+    let workers = max_workers.clamp(1, 6);
+    let entries = if workers <= 1 || dirs.len() < 16 {
+        scan_dir_slice(&dirs, &src.agent_label)
+    } else {
+        let chunk_size = dirs.len().div_ceil(workers);
+        let chunks: Vec<&[(String, PathBuf)]> = dirs.chunks(chunk_size).collect();
+        let mut results: Vec<Vec<(String, SkillEntry)>> = Vec::with_capacity(chunks.len());
+        std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(chunks.len());
+            for chunk in chunks {
+                let label = src.agent_label.as_str();
+                handles.push(scope.spawn(move || scan_dir_slice(chunk, label)));
+            }
+            for h in handles {
+                results.push(h.join().unwrap_or_default());
+            }
+        });
+        let total: usize = results.iter().map(Vec::len).sum();
+        let mut merged = Vec::with_capacity(total);
+        for part in results {
+            merged.extend(part);
         }
-    }
+        merged
+    };
 
     Some(ScannedSource {
         agent_label: src.agent_label.clone(),
         path: src.path.clone(),
         entries,
     })
+}
+
+fn scan_single_source(src: &DiscoverySource) -> Option<ScannedSource> {
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(2, 6);
+    scan_single_source_with_workers(src, workers)
 }
 
 pub fn scan_project_sources_only(project_dir: &Path) -> Vec<ScannedSource> {
@@ -627,9 +998,6 @@ pub struct SkillIndex {
     global_raw: Vec<ScannedSource>,
     project_overlay: Option<(PathBuf, Vec<ScannedSource>)>,
     cached_snapshot: Arc<IndexedSnapshot>,
-    entries: HashMap<String, SkillEntry>,
-    detected_agents: Vec<String>,
-    scanned_paths: Vec<PathBuf>,
     next_gen: u64,
 }
 
@@ -653,11 +1021,16 @@ impl SkillIndex {
             global_raw: Vec::new(),
             project_overlay: None,
             cached_snapshot: empty_snap,
-            entries: HashMap::new(),
-            detected_agents: Vec::new(),
-            scanned_paths: Vec::new(),
             next_gen: 0,
         }
+    }
+
+    pub fn has_scanned_global(&self) -> bool {
+        self.has_scanned_global
+    }
+
+    pub fn cached_snapshot(&self) -> Arc<IndexedSnapshot> {
+        self.cached_snapshot.clone()
     }
 
     /// Update config without unnecessarily dirtying global skill index when only UI options changed.
@@ -720,37 +1093,41 @@ impl SkillIndex {
         let include_set: HashSet<&str> = self.config.include.iter().map(String::as_str).collect();
         let exclude_set: HashSet<&str> = self.config.exclude.iter().map(String::as_str).collect();
 
-        let mut entries: HashMap<String, SkillEntry> = HashMap::new();
-        let mut hidden_names: HashSet<String> = HashSet::new();
-        let mut agents_seen: Vec<String> = Vec::new();
-        let mut scanned = Vec::new();
-
         let proj_sources: &[ScannedSource] = match (&self.active_project_dir, &self.project_overlay) {
             (Some(active), Some((cached_dir, srcs))) if active == cached_dir => srcs.as_slice(),
             _ => &[],
         };
 
+        let estimated_cap: usize = proj_sources
+            .iter()
+            .chain(self.global_raw.iter())
+            .map(|s| s.entries.len())
+            .sum();
+        let mut entries: HashMap<String, SkillEntry> = HashMap::with_capacity(estimated_cap);
+        let mut hidden_names: HashSet<String> = HashSet::new();
+        let mut agents_seen: Vec<String> = Vec::new();
+        let mut scanned = Vec::with_capacity(proj_sources.len() + self.global_raw.len());
+
         for src in proj_sources.iter().chain(self.global_raw.iter()) {
             scanned.push(src.path.clone());
             let mut any_from_src = false;
             for (dir_name, entry_ref) in &src.entries {
-                let entry = entry_ref.clone();
-                if exclude_set.contains(entry.name.as_str())
+                if exclude_set.contains(entry_ref.name.as_str())
                     || exclude_set.contains(dir_name.as_str())
                 {
                     continue;
                 }
-                if hidden_names.contains(&entry.name) {
+                if hidden_names.contains(&entry_ref.name) {
                     continue;
                 }
-                if !self.config.show_non_invocable && !entry.user_invocable {
-                    if !entries.contains_key(&entry.name) {
-                        hidden_names.insert(entry.name);
+                if !self.config.show_non_invocable && !entry_ref.user_invocable {
+                    if !entries.contains_key(&entry_ref.name) {
+                        hidden_names.insert(entry_ref.name.clone());
                     }
                     continue;
                 }
 
-                if let Some(existing) = entries.get_mut(&entry.name) {
+                if let Some(existing) = entries.get_mut(&entry_ref.name) {
                     if src.agent_label != existing.agent_label
                         && !existing.also_in.contains(&src.agent_label)
                     {
@@ -759,25 +1136,25 @@ impl SkillIndex {
                     continue;
                 }
 
-                let is_included = include_set.contains(entry.name.as_str())
+                let is_included = include_set.contains(entry_ref.name.as_str())
                     || include_set.contains(dir_name.as_str());
                 let prefix_ok = self.config.skill_prefixes.is_empty()
                     || self
                         .config
                         .skill_prefixes
                         .iter()
-                        .any(|pfx| entry.name.starts_with(pfx.as_str()));
+                        .any(|pfx| entry_ref.name.starts_with(pfx.as_str()));
 
                 let should_keep = is_included
                     || (prefix_ok
                         && match filter_mode.as_str() {
                             "all" => true,
                             "whitelist" => false,
-                            _ => !entry.flags.is_empty(),
+                            _ => !entry_ref.flags.is_empty(),
                         });
 
                 if should_keep {
-                    entries.insert(entry.name.clone(), entry);
+                    entries.insert(entry_ref.name.clone(), entry_ref.clone());
                     any_from_src = true;
                 }
             }
@@ -787,7 +1164,7 @@ impl SkillIndex {
             }
         }
 
-        let mut list: Vec<SkillEntry> = entries.values().cloned().collect();
+        let mut list: Vec<SkillEntry> = entries.into_values().collect();
         list.sort_by(|a, b| a.name.cmp(&b.name));
         let meta: Vec<SearchMeta> = list.iter().map(SearchMeta::from_entry).collect();
 
@@ -795,14 +1172,11 @@ impl SkillIndex {
         let snap = Arc::new(IndexedSnapshot {
             skills: Arc::from(list),
             search_meta: Arc::from(meta),
-            detected_agents: Arc::from(agents_seen.clone()),
-            scanned_paths: Arc::from(scanned.clone()),
+            detected_agents: Arc::from(agents_seen),
+            scanned_paths: Arc::from(scanned),
             generation: self.next_gen,
         });
 
-        self.entries = entries;
-        self.detected_agents = agents_seen;
-        self.scanned_paths = scanned;
         self.cached_snapshot = snap.clone();
         self.snapshot_dirty = false;
         snap
@@ -832,7 +1206,11 @@ impl SkillIndex {
     #[allow(dead_code)]
     pub fn get_skill(&mut self, name: &str) -> Option<SkillEntry> {
         self.refresh(false);
-        self.entries.get(name).cloned()
+        self.cached_snapshot
+            .skills
+            .binary_search_by(|s| s.name.as_str().cmp(name))
+            .ok()
+            .map(|idx| self.cached_snapshot.skills[idx].clone())
     }
 
     pub fn list_skills(&mut self) -> Vec<SkillEntry> {
@@ -841,7 +1219,7 @@ impl SkillIndex {
     }
 
     pub fn detected_agents(&self) -> &[String] {
-        &self.detected_agents
+        &self.cached_snapshot.detected_agents
     }
 }
 
@@ -1143,5 +1521,75 @@ mod tests {
         assert!(snap_back.skills.iter().any(|s| s.name == "repo-a-cached"));
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn streaming_frontmatter_handles_over_8kb_and_resets_scratch_buffer() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("stream-fm-{stamp}-{}", std::process::id()));
+        let long_skill = dir.join("long-fm");
+        let bad_skill = dir.join("no-fm");
+        fs::create_dir_all(&long_skill).unwrap();
+        fs::create_dir_all(&bad_skill).unwrap();
+
+        let long_desc = "word ".repeat(2200); // > 10 KB inside frontmatter
+        let long_path = long_skill.join("SKILL.md");
+        fs::write(
+            &long_path,
+            format!(
+                "---\nname: long-fm\ncategory: engineering\ndescription: |\n  {long_desc}\n---\nBody ignored\n"
+            ),
+        )
+        .unwrap();
+
+        let bad_path = bad_skill.join("SKILL.md");
+        fs::write(&bad_path, "Plain markdown with no frontmatter at all\n").unwrap();
+
+        let mut scratch = Vec::with_capacity(8192);
+        let parsed_long = parse_skill_file_with_buf(&long_path, "Custom", &mut scratch).unwrap();
+        assert_eq!(parsed_long.name, "long-fm");
+        assert!(parsed_long.description.len() > 9000);
+
+        // Next parse with the same buffer must cleanly clear prior data and shrink oversized capacity.
+        let parsed_bad = parse_skill_file_with_buf(&bad_path, "Custom", &mut scratch).unwrap();
+        assert_eq!(parsed_bad.name, "no-fm");
+        assert!(parsed_bad.description.is_empty());
+        assert!(scratch.capacity() <= 32 * 1024);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parallel_scan_matches_deterministic_ordering() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("par-scan-{stamp}-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        for i in 0..40usize {
+            let sub = dir.join(format!("sk-{i:02}"));
+            fs::create_dir_all(&sub).unwrap();
+            fs::write(
+                sub.join("SKILL.md"),
+                format!("---\nname: sk-{i:02}\ndescription: Desc {i}\n---\nBody {i}\n"),
+            )
+            .unwrap();
+        }
+        let src = DiscoverySource {
+            path: dir.clone(),
+            agent_label: "Custom".to_string(),
+        };
+        let seq = scan_single_source_with_workers(&src, 1).unwrap();
+        let par = scan_single_source_with_workers(&src, 4).unwrap();
+        let seq_names: Vec<&str> = seq.entries.iter().map(|(d, _)| d.as_str()).collect();
+        let par_names: Vec<&str> = par.entries.iter().map(|(d, _)| d.as_str()).collect();
+        assert_eq!(seq_names.len(), 40);
+        assert_eq!(seq_names, par_names);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

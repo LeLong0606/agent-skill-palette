@@ -19,7 +19,7 @@
 
 <div align="center">
   <img src="assets/demo-walkthrough.gif" width="800" alt="Agent Skill Palette interactive walkthrough: Alt+M fuzzy search, flags & enum cycling, smart cursor paste, Light theme, Codex $ mode, and Quick Action Panel" />
-  <p><em>End-to-end flow: press <code>Alt+M</code> → fuzzy search → pick radio modes, checkboxes &amp; <code>←/→</code> enums → auto-paste with smart cursor placement · <a href="https://github.com/LeLong0606/agent-skill-palette/releases/latest">Watch full 1280×760 WebM video in Releases</a></em></p>
+  <p><em>End-to-end flow: press <code>Alt+M</code> → fuzzy search → pick radio modes, checkboxes &amp; <code>←/→</code> enums → auto-paste with smart cursor placement · <a href="https://github.com/LeLong0606/agent-skill-palette/releases/tag/v0.3.1">Watch full 1280×760 WebM video in Releases</a></em></p>
 </div>
 
 ---
@@ -154,6 +154,7 @@ On first launch, `config.json` is created beside `agent-skill-palette.exe` (or i
 
 ```json
 {
+  "config_version": 2,
   "hotkey": "Alt+M",
   "invoke_prefix": "/",
   "target_processes": [
@@ -164,7 +165,18 @@ On first launch, `config.json` is created beside `agent-skill-palette.exe` (or i
   ],
   "extra_skill_dirs": [],
   "workspace_roots": [],
-  "peek_exclude_processes": [],
+  "peek_exclude_processes": [
+    "WindowsTerminal.exe",
+    "Orca.exe",
+    "Code.exe",
+    "Cursor.exe",
+    "conhost.exe",
+    "pwsh.exe",
+    "powershell.exe",
+    "cmd.exe",
+    "alacritty.exe",
+    "wezterm-gui.exe"
+  ],
   "filter_mode": "all",
   "skill_prefixes": [],
   "language": "vi",
@@ -184,7 +196,7 @@ On first launch, `config.json` is created beside `agent-skill-palette.exe` (or i
 ```
 
 - **Custom `aliases`:** e.g. `{"ship": "/git-release --dry-run"}` lets you type `ship` to launch snippets immediately.
-- **Line-Peek (`auto_peek_line`):** `false` by default for fastest open and zero terminal `Ctrl+C` (`SIGINT`) risk; set `true` to opt in and list terminal hosts in `"peek_exclude_processes"`.
+- **Line-Peek (`auto_peek_line`):** `false` by default for fastest open and zero terminal `Ctrl+C` (`SIGINT`) risk (legacy `v0.1`/`v0.2` configs with `"auto_peek_line": true` and empty `peek_exclude_processes` are migrated safely to `config_version: 2`); built-in terminal hosts (`WindowsTerminal.exe`, `conhost.exe`, `pwsh.exe`, `cmd.exe`, etc.) and `peek_exclude_processes` are always skipped to prevent ConPTY TUI session exits (e.g., Codex CLI).
 - **Optional `vi-map.json`:** Place a JSON file beside `config.json` (`{"skills": {...}, "flags": {...}, "skill_flags": {...}, "categories": {...}}`) to customize Vietnamese or domain-specific descriptions without touching `SKILL.md`.
 - **Latency Diagnostics:** Launch with `--perf-log` or `PALETTE_PERF_LOG=1` to write numeric `t0..t6` microsecond launch traces under `%LOCALAPPDATA%\agent-skill-palette\perf\` on clean exit.
 

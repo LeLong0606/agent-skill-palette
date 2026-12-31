@@ -21,7 +21,7 @@
 
 <div align="center">
   <img src="assets/demo-walkthrough.gif" width="800" alt="Video demo thao tác thực tế Agent Skill Palette: Alt+M tìm fuzzy, chọn mode/checkbox/enum, đặt con trỏ thông minh, Light theme, Codex $ và Action Panel" />
-  <p><em>Luồng thao tác hoàn chỉnh: nhấn <code>Alt+M</code> → tìm fuzzy → chọn mode Radio / Checkbox / <code>←/→</code> enum → tự dán lệnh kèm đặt con trỏ giữa skill &amp; flags · <a href="https://github.com/LeLong0606/agent-skill-palette/releases/latest">Xem video WebM nét cao (1280×760) tại Releases</a></em></p>
+  <p><em>Luồng thao tác hoàn chỉnh: nhấn <code>Alt+M</code> → tìm fuzzy → chọn mode Radio / Checkbox / <code>←/→</code> enum → tự dán lệnh kèm đặt con trỏ giữa skill &amp; flags · <a href="https://github.com/LeLong0606/agent-skill-palette/releases/tag/v0.3.1">Xem video WebM nét cao (1280×760) tại Releases</a></em></p>
 </div>
 
 ---
@@ -153,6 +153,7 @@ Khi chạy lần đầu, tool tự tạo `config.json` cạnh `.exe` (hoặc ở
 
 ```json
 {
+  "config_version": 2,
   "hotkey": "Alt+M",
   "invoke_prefix": "/",
   "target_processes": [
@@ -163,7 +164,18 @@ Khi chạy lần đầu, tool tự tạo `config.json` cạnh `.exe` (hoặc ở
   ],
   "extra_skill_dirs": [],
   "workspace_roots": [],
-  "peek_exclude_processes": [],
+  "peek_exclude_processes": [
+    "WindowsTerminal.exe",
+    "Orca.exe",
+    "Code.exe",
+    "Cursor.exe",
+    "conhost.exe",
+    "pwsh.exe",
+    "powershell.exe",
+    "cmd.exe",
+    "alacritty.exe",
+    "wezterm-gui.exe"
+  ],
   "filter_mode": "all",
   "skill_prefixes": [],
   "language": "vi",
@@ -183,6 +195,7 @@ Khi chạy lần đầu, tool tự tạo `config.json` cạnh `.exe` (hoặc ở
 ```
 
 - **Đổi phím tắt:** Sửa `"hotkey"` (ví dụ `"Alt+Shift+M"` hoặc `"Ctrl+Alt+M"`).
+- **Cảnh báo `auto_peek_line` & Codex/Terminal (`Ctrl+C` / `SIGINT`):** Mặc định tắt (`false`) để mở tức thì và tránh gửi `Ctrl+C` làm thoát session các CLI TUI như Codex CLI; các file `config.json` cũ từ `v0.1`/`v0.2` tự động migrate lên `config_version: 2`, và các terminal host phổ biến trong `peek_exclude_processes` luôn được bỏ qua ngay cả khi tự bật `auto_peek_line: true`.
 - **Lệnh tắt (`aliases`):** Ví dụ `{"ship": "/git-release --dry-run"}` để gọi nhanh câu lệnh hay dùng.
 - **Đo độ trễ (`--perf-log` / `PALETTE_PERF_LOG=1`):** Xuất file CSV `t0..t6` thuần số vào `%LOCALAPPDATA%\agent-skill-palette\perf\` khi thoát app.
 - **Việt hóa tùy chỉnh (`vi-map.json`):** Đặt thêm file `vi-map.json` cạnh `config.json` với khóa `skills`, `flags`, `skill_flags`, `categories` để bổ sung mô tả tiếng Việt riêng mà không đụng tới `SKILL.md` gốc.

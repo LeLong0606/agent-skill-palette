@@ -136,6 +136,7 @@ impl UiStrings {
 }
 
 use serde::Deserialize;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -275,59 +276,76 @@ impl ViLocaleMap {
             let override_path = dir.join("vi-map.json");
             if override_path.is_file()
                 && let Ok(raw) = fs::read_to_string(&override_path)
-                && let Ok(ext) = serde_json::from_str::<ExternalViMap>(&raw)
             {
-                map.categories.extend(ext.categories);
-                map.skills.extend(ext.skills);
-                map.flags.extend(ext.flags);
-                map.skill_flags.extend(ext.skill_flags);
+                let cleaned = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+                if let Ok(ext) = serde_json::from_str::<ExternalViMap>(cleaned) {
+                    map.categories.extend(ext.categories);
+                    map.skills.extend(ext.skills);
+                    map.flags.extend(ext.flags);
+                    map.skill_flags.extend(ext.skill_flags);
+                }
             }
         }
         map
     }
 
-    pub fn translate_category(&self, cat: &str) -> String {
-        let key = cat.trim().to_ascii_lowercase();
-        if let Some(vi) = self.categories.get(&key) {
-            return vi.clone();
+    pub fn translate_category<'a>(&'a self, cat: &'a str) -> Cow<'a, str> {
+        let trimmed = cat.trim();
+        if trimmed.is_empty() {
+            return Cow::Borrowed("Khác");
         }
-        if key.is_empty() {
-            "Khác".to_string()
+        let hit = if trimmed.bytes().any(|b| b.is_ascii_uppercase()) {
+            let key = trimmed.to_ascii_lowercase();
+            self.categories.get(&key)
         } else {
-            cat.to_string()
+            self.categories.get(trimmed)
+        };
+        if let Some(vi) = hit {
+            return Cow::Borrowed(vi.as_str());
         }
+        Cow::Borrowed(cat)
     }
 
     /// Translate skill description; falls back cleanly to original SKILL.md English text.
-    pub fn skill_description(&self, skill_name: &str, fallback_en: &str, use_vi: bool) -> String {
+    pub fn skill_description<'a>(
+        &'a self,
+        skill_name: &str,
+        fallback_en: &'a str,
+        use_vi: bool,
+    ) -> Cow<'a, str> {
         if !use_vi {
-            return fallback_en.to_string();
+            return Cow::Borrowed(fallback_en);
         }
         self.skills
             .get(skill_name)
-            .cloned()
-            .unwrap_or_else(|| fallback_en.to_string())
+            .map(|vi| Cow::Borrowed(vi.as_str()))
+            .unwrap_or(Cow::Borrowed(fallback_en))
     }
 
     /// Translate flag description; falls back cleanly to original SKILL.md English text.
-    pub fn flag_description(
-        &self,
+    pub fn flag_description<'a>(
+        &'a self,
         skill_name: &str,
         flag: &str,
-        fallback_en: &str,
+        fallback_en: &'a str,
         use_vi: bool,
-    ) -> String {
+    ) -> Cow<'a, str> {
         if !use_vi {
-            return fallback_en.to_string();
+            return Cow::Borrowed(fallback_en);
         }
-        let composite = format!("{skill_name}:{flag}");
-        if let Some(vi) = self.skill_flags.get(&composite) {
-            return vi.clone();
+        if !self.skill_flags.is_empty() {
+            let mut composite = String::with_capacity(skill_name.len() + 1 + flag.len());
+            composite.push_str(skill_name);
+            composite.push(':');
+            composite.push_str(flag);
+            if let Some(vi) = self.skill_flags.get(&composite) {
+                return Cow::Borrowed(vi.as_str());
+            }
         }
         if let Some(vi) = self.flags.get(flag) {
-            return vi.clone();
+            return Cow::Borrowed(vi.as_str());
         }
-        fallback_en.to_string()
+        Cow::Borrowed(fallback_en)
     }
 }
 
@@ -500,5 +518,30 @@ mod tests {
                 "Unexpected non-English text in EN UiStrings: {text}"
             );
         }
+    }
+
+    #[test]
+    fn load_strips_utf8_bom() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("vimap-bom-{stamp}-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let cfg_path = dir.join("config.json");
+        let map_path = dir.join("vi-map.json");
+        fs::write(&cfg_path, "{}").unwrap();
+        fs::write(
+            &map_path,
+            "\u{feff}{\"skills\":{\"bom-skill\":\"Mô tả có BOM\"}}",
+        )
+        .unwrap();
+
+        let map = ViLocaleMap::load(&cfg_path);
+        assert_eq!(
+            map.skill_description("bom-skill", "fallback", true),
+            "Mô tả có BOM"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }

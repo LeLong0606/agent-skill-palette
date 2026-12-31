@@ -1,6 +1,6 @@
 [package]
 name = "agent-skill-palette"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2024"
 authors = ["Lê Long"]
 description = "Portable Windows Fluent-2 command palette to browse, filter, and launch installed AI agent skills and --mode flags"
@@ -9,6 +9,14 @@ readme = "README.md"
 repository = "https://github.com/LeLong0606/agent-skill-palette"
 keywords = ["windows", "gpui", "command-palette", "ai-agents", "productivity"]
 categories = ["gui", "command-line-utilities"]
+
+[lib]
+bench = false
+
+[[bin]]
+name = "agent-skill-palette"
+path = "src/main.rs"
+bench = false
 
 [dependencies]
 gpui-kit = { version = "1.1.0", default-features = false, features = ["gpui-fast", "component", "assets", "web-threads"] }
@@ -37,7 +45,19 @@ windows-sys = { version = "0.59", features = [
 [build-dependencies]
 winresource = "0.1"
 
+[dev-dependencies]
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "perf_bench"
+harness = false
+
 [profile.release]
 strip = true
 lto = "thin"
 codegen-units = 1
+
+[profile.bench]
+inherits = "release"
+debug = true
+strip = false

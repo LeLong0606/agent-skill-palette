@@ -5,6 +5,17 @@ All notable changes to **Agent Skill Palette** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.2] - 2026-12-31
+
+### Fixed & Hardened
+- **Codex CLI & Terminal `Alt+M` / `Ctrl+C` Session-Drop Fix:** Prevented `Alt+M` line-peek from sending `Ctrl+C` (`SIGINT`) into ConPTY/terminal hosts via `config_version = 2` legacy migration (`auto_peek_line: false`), `default_peek_exclude_processes`, built-in terminal host protection (`is_builtin_terminal_host`), and `should_auto_peek`.
+- **Win32 Input, Clipboard & State Resilience:** Added `wait_for_modifiers_released`, `KEYEVENTF_EXTENDEDKEY` on navigation/arrow keys, `GetClipboardSequenceNumber()` contention detection, `StateStore` corrupt-JSON preservation (`corrupt_on_disk`), `confirm_cancel` paste abort guard, `PaletteView` empty-flags and AltGr guards, `DirWatcher` `WAIT_FAILED` recovery, and UTF-8 BOM stripping in `ViLocaleMap::load`.
+
+### Changed & Improved
+- **Cold-Start, Streaming I/O & Bounded Parallel Scan:** Added an `8 KiB` streaming frontmatter reader with lazy Markdown body reads (only when `argument-hint` contains `--`) and reusable scratch buffers, bounded `std::thread::scope` (`2–6` workers) deterministic parallel scanning, and non-blocking tray daemon initialization (`--check` 5-run median across `1,951` skills dropped from `732.0 ms` to `164.0 ms`, ~4.46× faster; Criterion `scan_and_rebuild_500_skills` `-75.8%`).
+- **Hot-Path Allocation Reduction & Async Config Saves:** Switched config/state snapshots to `Arc<AppConfig>` / `Arc<StateStore>` / `Arc<HashMap>` aliases, added single-lookup `StateStore::usage_summary`, zero-copy `Cow<'a, str>` in `ViLocaleMap` (`vi_map_and_state_lookup_2000` `-69.2%`), stack-buffered Unicode fuzzy scoring (`fuzzy_score_2000/vietnamese_dieu` `-50.0%`), memoized `filtered_flags_rc`, and serialized background config persistence for `Ctrl+T` / `Ctrl+L` / `Ctrl+/`.
+- **Benchmark Harness:** Exposed library crate (`src/lib.rs`) alongside Criterion micro/macro benchmarks (`benches/perf_bench.rs` and `[profile.bench]`).
+
 ## [0.3.1] - 2026-12-30
 
 > **Note:** `v0.3.1` is the first public release tag since `v0.2.0` and rolls up all `0.3.0` + `0.3.1` improvements below.
